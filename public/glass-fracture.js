@@ -214,6 +214,10 @@ export class CursorInteraction {
 
   onMove(event) {
     const rect = this.stage.getBoundingClientRect();
+    if (!Number.isFinite(rect.width) || !Number.isFinite(rect.height) || rect.width <= 0 || rect.height <= 0) {
+      this.pointerActive = false;
+      return;
+    }
     this.pointer.set(
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1
@@ -368,8 +372,15 @@ export class GlassFracture {
   }
 
   getImpact(width, height) {
-    const videoWidth = this.video.videoWidth || 848;
-    const videoHeight = this.video.videoHeight || 480;
+    const bounds = this.canvas.getBoundingClientRect();
+    width = Number.isFinite(width) && width > 0 ? width : Math.max(1, bounds.width || window.innerWidth);
+    height = Number.isFinite(height) && height > 0 ? height : Math.max(1, bounds.height || window.innerHeight);
+    const videoWidth = Number.isFinite(this.video.videoWidth) && this.video.videoWidth > 0
+      ? this.video.videoWidth
+      : 848;
+    const videoHeight = Number.isFinite(this.video.videoHeight) && this.video.videoHeight > 0
+      ? this.video.videoHeight
+      : 480;
     const fit = getComputedStyle(this.video).objectFit;
     const scale = fit === "contain"
       ? Math.min(width / videoWidth, height / videoHeight)
@@ -386,8 +397,12 @@ export class GlassFracture {
 
   resize() {
     const bounds = this.canvas.getBoundingClientRect();
-    const width = Math.max(1, bounds.width);
-    const height = Math.max(1, bounds.height);
+    const width = Number.isFinite(bounds.width) && bounds.width > 0
+      ? bounds.width
+      : Math.max(1, window.innerWidth);
+    const height = Number.isFinite(bounds.height) && bounds.height > 0
+      ? bounds.height
+      : Math.max(1, window.innerHeight);
     this.width = 12 * width / height;
     this.height = 12;
     this.camera.left = -this.width / 2;
@@ -411,7 +426,11 @@ export class GlassFracture {
     this.random = seededRandom(20261223);
     const isMobile = this.width < 12 * 760 / Math.max(1, window.innerHeight);
     const count = isMobile ? this.config.mobileFragmentCount : this.config.fragmentCount;
-    const impact = this.getImpact(this.canvas.clientWidth, this.canvas.clientHeight);
+    const bounds = this.canvas.getBoundingClientRect();
+    const impact = this.getImpact(
+      this.canvas.clientWidth || bounds.width,
+      this.canvas.clientHeight || bounds.height
+    );
     const seeds = makeSeeds(count, this.width, this.height, impact, this.random);
     const faceBase = new THREE.MeshPhysicalMaterial({
       color: 0xf6f5f0,

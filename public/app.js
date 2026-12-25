@@ -7,10 +7,13 @@
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       if (response.status === 401 && state.token) clearSession();
-      throw new Error(body.error || `Request failed (${response.status})`);
+      const error = new Error(body.error || `Request failed (${response.status})`);
+      error.status = response.status;
+      throw error;
     }
     return body;
   };
+  const requestedMatchId = new URLSearchParams(window.location.search).get("matchId");
   const state = {
     token: localStorage.getItem("krikbuzz-token") || "",
     user: null,
@@ -23,7 +26,7 @@
     feedExpanded: false,
     matches: [],
     match: null,
-    matchId: "demo",
+    matchId: requestedMatchId && /^[a-z0-9-]{1,80}$/i.test(requestedMatchId) ? requestedMatchId : "demo",
     score: { runs: 0, wickets: 0, legalBalls: 0, runRate: 0, innings: 1, cycle: 1 },
     chat: [],
     summaryKeys: new Set(),
@@ -32,7 +35,9 @@
     simulation: { running: false, intervalMs: 2500 },
     simulationBusy: false,
     adminVerified: false,
-    scorecardInnings: 1
+    scorecardInnings: 1,
+    vapidPublicKey: null,
+    serviceWorkerRegistration: null
   };
 
   function showNotice(message, success = false) {
@@ -44,10 +49,147 @@
     state.noticeTimer = setTimeout(() => { notice.hidden = true; }, 5000);
   }
 
+  function readOfflineMatches() {
+    try {
+      const matches = JSON.parse(localStorage.getItem("krikbuzz-matches") || "null");
+      return Array.isArray(matches) ? matches : null;
+    } catch (error) {
+      console.warn("Saved match list could not be read:", error.message);
+      return null;
+    }
+  }
+
+  function readOfflineScorecard(matchId) {
+    try {
+      const scorecard = JSON.parse(localStorage.getItem(`krikbuzz-scorecard:${matchId}`) || "null");
+      return scorecard?.match?.id === matchId && Array.isArray(scorecard.balls) ? scorecard : null;
+    } catch (error) {
+      console.warn("Saved scorecard could not be read:", error.message);
+      return null;
+    }
+  }
+
+  function saveOfflineScorecard() {
+    if (!state.match) return;
+    const snapshot = {
+      match: state.match,
+      balls: state.balls.filter(ball => ball.cycle === state.score.cycle),
+      lastSeq: state.lastSeq
+    };
+    try {
+      localStorage.setItem(`krikbuzz-scorecard:${state.matchId}`, JSON.stringify(snapshot));
+    } catch (error) {
+      console.warn("Latest scorecard could not be saved for offline use:", error.message);
+    }
+    const worker = state.serviceWorkerRegistration?.active || navigator.serviceWorker?.controller;
+    worker?.postMessage({
+      type: "cache-scorecard",
+      matchId: state.matchId,
+      scorecard: snapshot
+    });
+  }
+
   function setConnection(status, label) {
     const badge = $("#connection");
     badge.className = `connection ${status}`;
     badge.querySelector("span").textContent = label;
+  }
+
+  function setWicketAlertButton(label, disabled, pressed = false, title = "") {
+    const button = $("#notification-button");
+    $("#notification-button-label").textContent = label;
+    button.disabled = disabled;
+    button.setAttribute("aria-label", pressed ? "Disable wicket alerts" : "Enable wicket alerts");
+    button.setAttribute("aria-pressed", String(pressed));
+    button.title = title || label;
+  }
+
+  async function refreshWicketAlertButton() {
+    if (!("Notification" in window) || !("PushManager" in window) || !("serviceWorker" in navigator)) {
+      setWicketAlertButton("Not supported", true, false, "This browser does not support push notifications.");
+      return;
+    }
+    try {
+      const config = await api("/api/push/vapid-public-key");
+      if (!config.enabled || !config.publicKey) {
+        setWicketAlertButton(
+          "Alerts unavailable",
+          true,
+          false,
+          "Configure VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY on the server to enable push alerts."
+        );
+        return;
+      }
+      state.vapidPublicKey = config.publicKey;
+      const registration = state.serviceWorkerRegistration || await navigator.serviceWorker.ready;
+      state.serviceWorkerRegistration = registration;
+      const subscription = await registration.pushManager.getSubscription();
+      const enabled = Notification.permission === "granted" && Boolean(subscription) &&
+        localStorage.getItem("krikbuzz-push-enabled") === "true";
+      if (Notification.permission === "denied") {
+        setWicketAlertButton("Alerts blocked", true, false, "Allow notifications in your browser settings.");
+        return;
+      }
+      setWicketAlertButton(enabled ? "Alerts on" : "Wicket alerts", false, enabled);
+    } catch (error) {
+      setWicketAlertButton("Alerts unavailable", true, false, error.message);
+      console.warn("Wicket alerts could not be initialized:", error.message);
+    }
+  }
+
+  function base64UrlToBytes(value) {
+    const padded = value + "=".repeat((4 - value.length % 4) % 4);
+    const decoded = atob(padded.replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from(decoded, character => character.charCodeAt(0));
+  }
+
+  async function toggleWicketAlerts() {
+    const button = $("#notification-button");
+    button.disabled = true;
+    try {
+      const registration = state.serviceWorkerRegistration || await navigator.serviceWorker.ready;
+      state.serviceWorkerRegistration = registration;
+      const existing = await registration.pushManager.getSubscription();
+      const currentlyEnabled = Notification.permission === "granted" && existing &&
+        localStorage.getItem("krikbuzz-push-enabled") === "true";
+      if (currentlyEnabled) {
+        await api("/api/push/subscribe", {
+          method: "DELETE",
+          body: JSON.stringify({ endpoint: existing.endpoint })
+        });
+        await existing.unsubscribe();
+        localStorage.removeItem("krikbuzz-push-enabled");
+        showNotice("Wicket alerts are off.", true);
+      } else {
+        let permission = Notification.permission;
+        if (permission === "default") permission = await Notification.requestPermission();
+        if (permission !== "granted") {
+          showNotice(permission === "denied"
+            ? "Notifications are blocked. Allow them in your browser settings to get wicket alerts."
+            : "Notification permission was not granted.");
+          return;
+        }
+        if (!state.vapidPublicKey) {
+          const config = await api("/api/push/vapid-public-key");
+          if (!config.enabled || !config.publicKey) throw new Error("Push notifications are not configured on this server");
+          state.vapidPublicKey = config.publicKey;
+        }
+        const subscription = existing || await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: base64UrlToBytes(state.vapidPublicKey)
+        });
+        await api("/api/push/subscribe", {
+          method: "POST",
+          body: JSON.stringify({ subscription: subscription.toJSON() })
+        });
+        localStorage.setItem("krikbuzz-push-enabled", "true");
+        showNotice("Wicket alerts are on for live matches.", true);
+      }
+    } catch (error) {
+      showApiError(error);
+    } finally {
+      await refreshWicketAlertButton();
+    }
   }
 
   function setSession(user, token) {
@@ -512,6 +654,421 @@
     }
   }
 
+  const analyticsColors = ["#55d8bb", "#f0bf7a"];
+  const svgNamespace = "http://www.w3.org/2000/svg";
+
+  function analyticsSvgElement(name, attributes = {}) {
+    const element = document.createElementNS(svgNamespace, name);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, String(value));
+    return element;
+  }
+
+  function analyticsSvgText(svg, value, x, y, anchor = "middle") {
+    const label = analyticsSvgElement("text", { x, y, "text-anchor": anchor });
+    label.textContent = String(value);
+    svg.append(label);
+    return label;
+  }
+
+  function analyticsCard(title, detail) {
+    const card = document.createElement("section");
+    card.className = "analytics-card";
+    const heading = document.createElement("div");
+    heading.className = "analytics-card-heading";
+    const titleElement = document.createElement("h3");
+    titleElement.textContent = title;
+    const detailElement = document.createElement("span");
+    detailElement.textContent = detail;
+    heading.append(titleElement, detailElement);
+    card.append(heading);
+    return card;
+  }
+
+  function analyticsInnings(balls) {
+    const deliveries = balls.slice().sort((left, right) => left.seq - right.seq);
+    const overs = new Map();
+    const stands = [];
+    const worm = [{ x: 0, y: 0 }];
+    const runRate = [{ x: 0, y: 0 }];
+    let runs = 0;
+    let legalBalls = 0;
+    let wickets = 0;
+    let fours = 0;
+    let sixes = 0;
+    let extras = 0;
+    let otherBatterRuns = 0;
+    let standRuns = 0;
+    let standBalls = 0;
+
+    for (const ball of deliveries) {
+      const batterRuns = Number(ball.runs) || 0;
+      const extraRuns = Number(ball.extras) || 0;
+      const totalRuns = Number(ball.totalRuns) || batterRuns + extraRuns;
+      const overNumber = Number(ball.over) || 1;
+      const over = overs.get(overNumber) || { number: overNumber, runs: 0, wickets: 0 };
+      over.runs += totalRuns;
+      over.wickets += Number(Boolean(ball.isWicket));
+      overs.set(overNumber, over);
+
+      runs += totalRuns;
+      extras += extraRuns;
+      if (batterRuns === 4) fours++;
+      else if (batterRuns === 6) sixes++;
+      else otherBatterRuns += batterRuns;
+      standRuns += totalRuns;
+
+      const legal = Number(Boolean(ball.isLegal));
+      legalBalls += legal;
+      standBalls += legal;
+      if (ball.isWicket) {
+        wickets++;
+        stands.push({
+          number: stands.length + 1,
+          runs: standRuns,
+          legalBalls: standBalls,
+          wicket: wickets
+        });
+        standRuns = 0;
+        standBalls = 0;
+      }
+
+      worm.push({ x: legalBalls / 6, y: runs });
+      runRate.push({ x: legalBalls / 6, y: legalBalls ? runs * 6 / legalBalls : 0 });
+    }
+
+    if (standRuns || standBalls || (deliveries.length > 0 && wickets < 10)) {
+      stands.push({ number: stands.length + 1, runs: standRuns, legalBalls: standBalls, wicket: null });
+    }
+    return {
+      deliveries,
+      overs: [...overs.values()].sort((left, right) => left.number - right.number),
+      stands,
+      worm,
+      runRate,
+      runs,
+      legalBalls,
+      wickets,
+      fours,
+      sixes,
+      extras,
+      otherBatterRuns
+    };
+  }
+
+  function renderAnalyticsLineChart(parent, title, detail, series, yLabel) {
+    const card = analyticsCard(title, detail);
+    const width = 760;
+    const height = 260;
+    const margin = { top: 20, right: 20, bottom: 42, left: 48 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const allPoints = series.flatMap(item => item.points);
+    const maxX = Math.max(1, Math.ceil(Math.max(0, ...allPoints.map(point => point.x))));
+    const maxYValue = Math.max(1, ...allPoints.map(point => point.y));
+    const maxY = Math.max(1, Math.ceil(maxYValue / 5) * 5);
+    const svg = analyticsSvgElement("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label": `${title}. ${yLabel} by overs.`
+    });
+    const titleElement = analyticsSvgElement("title");
+    titleElement.textContent = title;
+    svg.append(titleElement);
+
+    for (let tick = 0; tick <= 4; tick++) {
+      const y = margin.top + plotHeight * tick / 4;
+      const value = maxY * (4 - tick) / 4;
+      svg.append(analyticsSvgElement("line", {
+        x1: margin.left, y1: y, x2: width - margin.right, y2: y, class: "analytics-gridline"
+      }));
+      analyticsSvgText(svg, Number.isInteger(value) ? value : value.toFixed(1), margin.left - 9, y + 3, "end");
+    }
+    for (let tick = 0; tick <= 4; tick++) {
+      const x = margin.left + plotWidth * tick / 4;
+      svg.append(analyticsSvgElement("line", {
+        x1: x, y1: margin.top, x2: x, y2: height - margin.bottom, class: "analytics-gridline analytics-gridline-vertical"
+      }));
+      analyticsSvgText(svg, (maxX * tick / 4).toFixed(tick === 4 || tick === 0 ? 0 : 1), x, height - margin.bottom + 17);
+    }
+    analyticsSvgText(svg, yLabel, 13, margin.top + plotHeight / 2, "middle").setAttribute(
+      "transform",
+      `rotate(-90 13 ${margin.top + plotHeight / 2})`
+    );
+    analyticsSvgText(svg, "Overs", margin.left + plotWidth / 2, height - 7);
+
+    for (const item of series) {
+      const path = item.points.map((point, index) => {
+        const x = margin.left + point.x / maxX * plotWidth;
+        const y = margin.top + plotHeight - point.y / maxY * plotHeight;
+        return `${index ? "L" : "M"}${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(" ");
+      const line = analyticsSvgElement("path", {
+        d: path, fill: "none", stroke: item.color, class: "analytics-line"
+      });
+      const description = analyticsSvgElement("title");
+      description.textContent = item.name;
+      line.append(description);
+      svg.append(line);
+    }
+    card.append(svg);
+    const legend = document.createElement("div");
+    legend.className = "analytics-legend";
+    for (const item of series) {
+      const label = document.createElement("span");
+      label.className = "analytics-legend-item";
+      const marker = document.createElement("i");
+      marker.style.backgroundColor = item.color;
+      marker.setAttribute("aria-hidden", "true");
+      label.append(marker, document.createTextNode(item.name));
+      legend.append(label);
+    }
+    card.append(legend);
+    parent.append(card);
+  }
+
+  function renderManhattanChart(parent, innings, teamName, stats) {
+    if (!stats.deliveries.length) {
+      const empty = document.createElement("p");
+      empty.className = "analytics-empty";
+      empty.textContent = "No deliveries have been recorded for this innings yet.";
+      parent.append(empty);
+      return;
+    }
+    const card = analyticsCard("Manhattan · runs per over", `${teamName} · ${stats.runs}/${stats.wickets}`);
+    const maxOver = Math.max(1, ...stats.overs.map(over => over.number));
+    const maxRuns = Math.max(1, ...stats.overs.map(over => over.runs));
+    const maxY = Math.max(5, Math.ceil(maxRuns / 5) * 5);
+    const width = Math.max(560, maxOver * 38 + 72);
+    const height = 220;
+    const margin = { top: 22, right: 18, bottom: 36, left: 40 };
+    const plotWidth = width - margin.left - margin.right;
+    const plotHeight = height - margin.top - margin.bottom;
+    const step = plotWidth / Math.max(6, maxOver);
+    const byOver = new Map(stats.overs.map(over => [over.number, over]));
+    const svg = analyticsSvgElement("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label": `Manhattan chart for ${teamName}, runs scored in each over`
+    });
+    svg.style.minWidth = `${width}px`;
+    const titleElement = analyticsSvgElement("title");
+    titleElement.textContent = `Runs per over · ${teamName}`;
+    svg.append(titleElement);
+
+    for (let tick = 0; tick <= 4; tick++) {
+      const y = margin.top + plotHeight * tick / 4;
+      const value = maxY * (4 - tick) / 4;
+      svg.append(analyticsSvgElement("line", {
+        x1: margin.left, y1: y, x2: width - margin.right, y2: y, class: "analytics-gridline"
+      }));
+      analyticsSvgText(svg, Math.round(value), margin.left - 8, y + 3, "end");
+    }
+    for (let number = 1; number <= maxOver; number++) {
+      const over = byOver.get(number);
+      const center = margin.left + (number - 0.5) * step;
+      if (over) {
+        const barHeight = Math.max(2, over.runs / maxY * plotHeight);
+        const barWidth = Math.max(8, Math.min(20, step * 0.56));
+        const bar = analyticsSvgElement("rect", {
+          x: center - barWidth / 2,
+          y: margin.top + plotHeight - barHeight,
+          width: barWidth,
+          height: barHeight,
+          rx: 4,
+          fill: analyticsColors[(innings - 1) % analyticsColors.length],
+          class: "analytics-over-bar"
+        });
+        const tooltip = analyticsSvgElement("title");
+        tooltip.textContent = `Over ${number}: ${over.runs} runs, ${over.wickets} wickets`;
+        bar.append(tooltip);
+        svg.append(bar);
+        if (over.wickets) {
+          const marker = analyticsSvgElement("circle", {
+            cx: center,
+            cy: margin.top + plotHeight - barHeight - 7,
+            r: 3.5,
+            fill: "#ff898d"
+          });
+          const markerTitle = analyticsSvgElement("title");
+          markerTitle.textContent = `${over.wickets} wicket${over.wickets === 1 ? "" : "s"} in over ${number}`;
+          marker.append(markerTitle);
+          svg.append(marker);
+        }
+      }
+      analyticsSvgText(svg, number, center, height - 12);
+    }
+    analyticsSvgText(svg, "Over", margin.left + plotWidth / 2, height - 1);
+    const scroll = document.createElement("div");
+    scroll.className = "analytics-chart-scroll";
+    scroll.append(svg);
+    card.append(scroll);
+    parent.append(card);
+  }
+
+  function renderBoundaryDistribution(parent, teamName, stats) {
+    const card = analyticsCard("Boundary & scoring distribution", teamName);
+    const items = [
+      { label: "Fours", runs: stats.fours * 4, count: `${stats.fours} × 4`, color: "#55d8bb" },
+      { label: "Sixes", runs: stats.sixes * 6, count: `${stats.sixes} × 6`, color: "#f0bf7a" },
+      { label: "Other batter runs", runs: stats.otherBatterRuns, count: `${stats.otherBatterRuns} runs`, color: "#9b8cff" },
+      { label: "Extras", runs: stats.extras, count: `${stats.extras} runs`, color: "#72a8ed" }
+    ];
+    const maxRuns = Math.max(1, ...items.map(item => item.runs));
+    const list = document.createElement("div");
+    list.className = "analytics-distribution";
+    for (const item of items) {
+      const row = document.createElement("div");
+      row.className = "analytics-distribution-row";
+      const label = document.createElement("span");
+      label.className = "analytics-distribution-label";
+      label.textContent = item.label;
+      const track = document.createElement("div");
+      track.className = "analytics-distribution-track";
+      const fill = document.createElement("span");
+      fill.style.width = `${item.runs / maxRuns * 100}%`;
+      fill.style.backgroundColor = item.color;
+      fill.setAttribute("aria-hidden", "true");
+      track.setAttribute("aria-label", `${item.label}: ${item.runs} runs`);
+      track.append(fill);
+      const value = document.createElement("strong");
+      value.textContent = item.count;
+      row.append(label, track, value);
+      list.append(row);
+    }
+    card.append(list);
+    parent.append(card);
+  }
+
+  function renderPartnerships(parent, teamName, stats, inningsComplete) {
+    const card = analyticsCard("Partnerships", `${teamName} · stands between wickets`);
+    const highest = Math.max(0, ...stats.stands.map(stand => stand.runs));
+    const average = stats.stands.length
+      ? (stats.stands.reduce((total, stand) => total + stand.runs, 0) / stats.stands.length).toFixed(1)
+      : "0";
+    const summary = document.createElement("p");
+    summary.className = "analytics-partnership-summary";
+    summary.textContent = `Highest stand ${highest} runs · average stand ${average} runs. Player pairs are unavailable in the recorded delivery data.`;
+    card.append(summary);
+    if (!stats.stands.length) {
+      const empty = document.createElement("p");
+      empty.className = "analytics-empty";
+      empty.textContent = "Partnership data will appear when this innings begins.";
+      card.append(empty);
+      parent.append(card);
+      return;
+    }
+
+    const wrapper = document.createElement("div");
+    wrapper.className = "analytics-table-wrap";
+    const table = document.createElement("table");
+    table.className = "analytics-stand-table";
+    table.innerHTML = "<thead><tr><th scope=\"col\">Stand</th><th scope=\"col\">Runs</th><th scope=\"col\">Overs</th><th scope=\"col\">Status</th></tr></thead>";
+    const body = document.createElement("tbody");
+    for (const stand of stats.stands) {
+      const row = document.createElement("tr");
+      const label = document.createElement("th");
+      label.scope = "row";
+      label.textContent = `Stand ${stand.number}`;
+      const runs = document.createElement("td");
+      runs.textContent = String(stand.runs);
+      const overs = document.createElement("td");
+      overs.textContent = `${Math.floor(stand.legalBalls / 6)}.${stand.legalBalls % 6}`;
+      const status = document.createElement("td");
+      status.textContent = stand.wicket
+        ? `Ended at wicket ${stand.wicket}`
+        : inningsComplete ? "Innings ended" : "In progress";
+      row.append(label, runs, overs, status);
+      body.append(row);
+    }
+    table.append(body);
+    wrapper.append(table);
+    card.append(wrapper);
+    parent.append(card);
+  }
+
+  function renderAnalytics() {
+    const content = $("#analytics-content");
+    const summary = $("#analytics-summary");
+    content.replaceChildren();
+    summary.replaceChildren();
+    if (!state.match) return;
+
+    const cycleBalls = state.balls.filter(ball => ball.cycle === state.score.cycle);
+    const inningsNumbers = [...new Set([
+      1,
+      ...(state.score.innings === 2 ? [2] : []),
+      ...cycleBalls.map(ball => ball.innings)
+    ])].sort((left, right) => left - right);
+    const inningsStats = inningsNumbers.map(innings => ({
+      innings,
+      team: innings === 1 ? state.match.homeTeam : state.match.awayTeam,
+      stats: analyticsInnings(cycleBalls.filter(ball => ball.innings === innings))
+    }));
+    const totalRuns = inningsStats.reduce((total, item) => total + item.stats.runs, 0);
+    const totalWickets = inningsStats.reduce((total, item) => total + item.stats.wickets, 0);
+    const totalFours = inningsStats.reduce((total, item) => total + item.stats.fours, 0);
+    const totalSixes = inningsStats.reduce((total, item) => total + item.stats.sixes, 0);
+    $("#analytics-match-title").textContent =
+      `${state.match.title} · Cycle ${state.score.cycle} · ${state.match.status === "live" ? "LIVE" : "FINAL"}`;
+
+    const overview = [
+      ["MATCH RUNS", totalRuns],
+      ["WICKETS", totalWickets],
+      ["FOURS", totalFours],
+      ["SIXES", totalSixes]
+    ];
+    for (const [labelText, valueText] of overview) {
+      const item = document.createElement("div");
+      const label = document.createElement("span");
+      label.textContent = labelText;
+      const value = document.createElement("strong");
+      value.textContent = String(valueText);
+      item.append(label, value);
+      summary.append(item);
+    }
+
+    const populated = inningsStats.filter(item => item.stats.deliveries.length);
+    if (populated.length) {
+      renderAnalyticsLineChart(content, "Worm · cumulative score", "Runs across the innings", populated.map((item, index) => ({
+        name: `${item.team} · innings ${item.innings}`,
+        color: analyticsColors[index % analyticsColors.length],
+        points: item.stats.worm
+      })), "Runs");
+      renderAnalyticsLineChart(content, "Run-rate progression", "Current run rate after each delivery", populated.map((item, index) => ({
+        name: `${item.team} · innings ${item.innings}`,
+        color: analyticsColors[index % analyticsColors.length],
+        points: item.stats.runRate
+      })), "Runs / over");
+    } else {
+      const empty = document.createElement("p");
+      empty.className = "analytics-empty";
+      empty.textContent = "Analytics will appear after the first delivery.";
+      content.append(empty);
+    }
+
+    for (const { innings, team, stats } of inningsStats) {
+      const section = document.createElement("section");
+      section.className = "analytics-innings";
+      const heading = document.createElement("div");
+      heading.className = "analytics-innings-heading";
+      const title = document.createElement("h3");
+      title.textContent = `${innings === 1 ? "1st" : "2nd"} innings · ${team}`;
+      const score = document.createElement("span");
+      score.textContent = `${stats.runs}/${stats.wickets} · ${Math.floor(stats.legalBalls / 6)}.${stats.legalBalls % 6} overs`;
+      heading.append(title, score);
+      section.append(heading);
+      renderManhattanChart(section, innings, team, stats);
+      renderBoundaryDistribution(section, team, stats);
+      renderPartnerships(
+        section,
+        team,
+        stats,
+        state.match.status === "completed" || state.score.innings > innings
+      );
+      content.append(section);
+    }
+  }
+
   function renderOver() {
     const activeOver = Math.floor(state.score.legalBalls / 6) + 1;
     const current = state.balls.filter(ball =>
@@ -671,6 +1228,8 @@
       updateScore();
     }
     renderFeed();
+    saveOfflineScorecard();
+    if ($("#analytics-dialog").open) renderAnalytics();
   }
 
   function renderMatchRail() {
@@ -708,12 +1267,55 @@
   }
 
   async function loadMatch(matchId) {
-    const { matches } = await api("/api/matches");
+    const offline = !navigator.onLine;
+    let matches = offline ? readOfflineMatches() : null;
+    let scorecard = offline ? readOfflineScorecard(matchId) : null;
+    if (!matches?.length && scorecard) matches = [scorecard.match];
+    if (!matches?.length) {
+      try {
+        ({ matches } = await api("/api/matches"));
+      } catch (error) {
+        matches = readOfflineMatches();
+        if (!matches?.length) throw error;
+      }
+    }
+    if (offline || !navigator.onLine) {
+      setConnection("disconnected", "Offline");
+      showNotice("Offline — showing the most recently saved scorecard.", true);
+    }
+    try {
+      localStorage.setItem("krikbuzz-matches", JSON.stringify(matches));
+    } catch (error) {
+      console.warn("Match list could not be saved for offline use:", error.message);
+    }
     state.matches = matches;
-    const match = matches.find(item => item.id === matchId) ||
-      matches.find(item => item.status === "live") || matches[0];
-    if (!match) throw new Error("No demo matches are available");
-    const { balls } = await api(`/api/matches/${encodeURIComponent(match.id)}/balls?since=0`);
+    const selectedMatch = matches.find(item => item.id === matchId) ||
+      scorecard?.match || matches.find(item => item.status === "live") || matches[0];
+    if (!selectedMatch) throw new Error("No demo matches are available");
+    if (!scorecard || scorecard.match.id !== selectedMatch.id) {
+      scorecard = offline ? readOfflineScorecard(selectedMatch.id) : null;
+      if (!scorecard) {
+        try {
+          scorecard = await api(`/api/matches/${encodeURIComponent(selectedMatch.id)}/scorecard`);
+        } catch (error) {
+          scorecard = readOfflineScorecard(selectedMatch.id);
+          if (!scorecard || (error.status && error.status < 500 && error.status !== 408)) throw error;
+          setConnection("disconnected", "Offline");
+          showNotice("Offline — showing the most recently saved scorecard.", true);
+        }
+      }
+    }
+    const localScorecard = readOfflineScorecard(selectedMatch.id);
+    if (localScorecard && localScorecard.match.cycle === scorecard.match.cycle &&
+        (localScorecard.lastSeq || Math.max(...localScorecard.balls.map(ball => ball.seq), 0)) >
+          (scorecard.lastSeq || Math.max(...scorecard.balls.map(ball => ball.seq), 0))) {
+      scorecard = localScorecard;
+    }
+    const { match, balls } = scorecard;
+    if (!match || !Array.isArray(balls)) throw new Error("The saved scorecard is incomplete");
+    state.matches = matches.some(item => item.id === match.id)
+      ? matches.map(item => item.id === match.id ? match : item)
+      : [...matches, match];
     const roundChanged = state.matchId !== match.id || state.score.cycle !== match.cycle;
     state.matchId = match.id;
     state.match = match;
@@ -728,19 +1330,23 @@
     if (roundChanged) clearRoundData();
     state.balls = balls.filter(ball => ball.cycle === match.cycle);
     state.feedExpanded = false;
-    state.lastSeq = Math.max(...balls.map(ball => ball.seq), 0);
+    state.lastSeq = Number.isSafeInteger(scorecard.lastSeq)
+      ? scorecard.lastSeq
+      : Math.max(...balls.map(ball => ball.seq), 0);
     localStorage.setItem("krikbuzz-seq", String(state.lastSeq));
+    saveOfflineScorecard();
     updateScore();
     renderMatchRail();
     renderFeed();
+    if ($("#analytics-dialog").open) renderAnalytics();
     if (match.status === "completed") {
       loadSummary(match.id, match.cycle, "innings", 1);
       loadSummary(match.id, match.cycle, "match");
     } else if (match.innings > 1) {
       loadSummary(match.id, match.cycle, "innings", 1);
     }
-    await Promise.all([loadLeaderboard(), loadChat()]);
-    if (state.user) await loadMyPrediction().catch(error => {
+    if (navigator.onLine) await Promise.all([loadLeaderboard(), loadChat()]);
+    if (state.user && navigator.onLine) await loadMyPrediction().catch(error => {
       if (state.token) showApiError(error);
     });
     updatePredictionAccess();
@@ -1055,11 +1661,11 @@
     });
     socket.addEventListener("close", () => {
       if (state.socket !== socket) return;
-      setConnection("disconnected", "Reconnecting");
+      setConnection("disconnected", navigator.onLine ? "Reconnecting" : "Offline");
       scheduleReconnect();
     });
     socket.addEventListener("error", () => {
-      setConnection("disconnected", "Connection issue");
+      setConnection("disconnected", navigator.onLine ? "Connection issue" : "Offline");
       socket.close();
     });
   }
@@ -1130,6 +1736,7 @@
   });
 
   $("#auth-button").addEventListener("click", () => openAuth());
+  $("#notification-button").addEventListener("click", toggleWicketAlerts);
   $("#story-previous").addEventListener("click", () => {
     $("#story-feed").scrollBy({ left: -$("#story-feed").clientWidth * 0.8, behavior: "smooth" });
   });
@@ -1151,6 +1758,14 @@
   });
   $("#scorecard-close").addEventListener("click", () => $("#scorecard-dialog").close());
   $("#scorecard-dialog").addEventListener("click", event => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  $("#analytics-open").addEventListener("click", () => {
+    renderAnalytics();
+    $("#analytics-dialog").showModal();
+  });
+  $("#analytics-close").addEventListener("click", () => $("#analytics-dialog").close());
+  $("#analytics-dialog").addEventListener("click", event => {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   document.querySelectorAll("[data-scorecard-innings]").forEach(tab => {
@@ -1300,7 +1915,11 @@
       const savedUser = JSON.parse(localStorage.getItem("krikbuzz-user") || "null");
       if (state.token && savedUser) setSession(savedUser, state.token);
       else clearSession();
-      await loadMatch();
+      await loadMatch(state.matchId);
+      if (!navigator.onLine) {
+        setConnection("disconnected", "Offline");
+        showNotice("You are offline. Showing the most recently saved scorecard.", true);
+      }
       connectSocket();
     } catch (error) {
       const cachedScore = localStorage.getItem("krikbuzz-score");
@@ -1317,11 +1936,26 @@
   }
 
   if ("serviceWorker" in navigator) {
-    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js").catch(error => {
-      console.warn("Offline support could not be registered:", error);
+    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=86").then(registration => {
+      state.serviceWorkerRegistration = registration;
+      refreshWicketAlertButton();
+      return registration;
+    }).catch(error => {
+      console.warn("Offline support could not be registered:", error.message);
+      setWicketAlertButton("Alerts unavailable", true, false, "Service worker registration failed.");
     });
     if (document.readyState === "complete") registerServiceWorker();
     else window.addEventListener("load", registerServiceWorker, { once: true });
+  } else {
+    setWicketAlertButton("Not supported", true, false, "This browser does not support service workers.");
   }
+  window.addEventListener("offline", () => {
+    setConnection("disconnected", "Offline");
+    showNotice("You are offline. The last saved scorecard is available.", true);
+  });
+  window.addEventListener("online", () => {
+    showNotice("Back online. Refreshing live match data.", true);
+    selectMatch(state.matchId, true);
+  });
   start();
 })();

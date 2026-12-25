@@ -7,6 +7,7 @@ const express = require("express");
 const next = require("next");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
+const webPush = require("web-push");
 const Database = require("better-sqlite3");
 const WebSocket = require("ws");
 const createCommentary = require("./commentary-templates");
@@ -21,6 +22,9 @@ const GEMINI_API_KEY = dotenvResult.parsed
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || "";
+const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || "";
+const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
 const PLAYER_NAMES = [
   "Rohit Sharma", "Shubman Gill", "Virat Kohli", "Suryakumar Yadav",
   "Hardik Pandya", "Ravindra Jadeja", "Rishabh Pant", "Axar Patel",
@@ -72,10 +76,47 @@ const DEMO_FIXTURE_BY_ID = new Map(DEMO_FIXTURES.map(fixture => [fixture.id, fix
 const BUCKETS = ["0-5", "6-10", "11+"];
 const ABUSE_PATTERN = /\b(?:fuck(?:ing)?|shit|bitch|bastard|cunt|asshole|idiot|retard|slut|whore)\b|kill yourself|go die/i;
 
+function isAllowedPushEndpoint(endpoint) {
+  if (typeof endpoint !== "string" || endpoint.length > 2048) return false;
+  try {
+    const url = new URL(endpoint);
+    const host = url.hostname.toLowerCase();
+    return url.protocol === "https:" && !url.username && !url.password &&
+      (!url.port || url.port === "443") &&
+      (host === "fcm.googleapis.com" ||
+        host === "web.push.apple.com" ||
+        host === "push.services.mozilla.com" ||
+        host.endsWith(".push.services.mozilla.com") ||
+        host.endsWith(".notify.windows.com"));
+  } catch {
+    return false;
+  }
+}
+
+function isValidPushSubscription(subscription) {
+  if (!subscription || typeof subscription !== "object" || Array.isArray(subscription) ||
+      !isAllowedPushEndpoint(subscription.endpoint)) return false;
+  const keys = subscription.keys;
+  if (!keys || typeof keys !== "object" ||
+      typeof keys.p256dh !== "string" || typeof keys.auth !== "string" ||
+      !/^[A-Za-z0-9_-]{16,256}$/.test(keys.p256dh) ||
+      !/^[A-Za-z0-9_-]{8,256}$/.test(keys.auth)) return false;
+  return JSON.stringify(subscription).length <= 4096;
+}
+
 function createApplication(options = {}) {
   const geminiApiKey = options.geminiApiKey ?? GEMINI_API_KEY;
   const geminiModel = options.geminiModel || GEMINI_MODEL;
   const geminiFetch = options.geminiFetch || fetch;
+  const vapidPublicKey = options.vapidPublicKey ?? VAPID_PUBLIC_KEY;
+  const vapidPrivateKey = options.vapidPrivateKey ?? VAPID_PRIVATE_KEY;
+  const vapidSubject = options.vapidSubject || VAPID_SUBJECT;
+  const pushProvider = options.webPush || webPush;
+  const pushEnabled = Boolean(vapidPublicKey && vapidPrivateKey);
+  if (Boolean(vapidPublicKey) !== Boolean(vapidPrivateKey)) {
+    throw new Error("VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together");
+  }
+  if (pushEnabled) pushProvider.setVapidDetails(vapidSubject, vapidPublicKey, vapidPrivateKey);
   const now = options.now || Date.now;
   if (ENV_FILE_GEMINI_KEY && process.env.GEMINI_API_KEY &&
       ENV_FILE_GEMINI_KEY !== process.env.GEMINI_API_KEY) {
@@ -147,6 +188,11 @@ function createApplication(options = {}) {
       text TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      subscription_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
     CREATE INDEX IF NOT EXISTS chat_rate_idx ON chat_messages(user_id, created_at);
   `);
   const matchColumns = new Set(db.pragma("table_info(matches)").map(column => column.name));
@@ -206,7 +252,7 @@ function createApplication(options = {}) {
   app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", process.env.ALLOWED_ORIGIN || "*");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
-    res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
     if (req.method === "OPTIONS") return res.sendStatus(204);
     next();
   });
@@ -227,10 +273,39 @@ function createApplication(options = {}) {
   const statements = {
     match: db.prepare("SELECT * FROM matches WHERE id = ?"),
     latestBalls: db.prepare("SELECT * FROM balls WHERE match_id = ? ORDER BY seq DESC LIMIT ?"),
+    latestMatchSeq: db.prepare("SELECT COALESCE(MAX(seq), 0) AS seq FROM balls WHERE match_id = ?"),
     replay: db.prepare("SELECT * FROM balls WHERE match_id = ? AND seq > ? ORDER BY seq ASC"),
     cycleBalls: db.prepare("SELECT * FROM balls WHERE match_id = ? AND cycle = ? AND innings = ? ORDER BY seq ASC"),
     ballBySeq: db.prepare("SELECT * FROM balls WHERE seq = ?")
   };
+  const deletePushSubscription = db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?");
+
+  function sendWicketPush(ball, score, match) {
+    if (!pushEnabled) return;
+    const subscriptions = db.prepare("SELECT endpoint, subscription_json FROM push_subscriptions").all();
+    const payload = JSON.stringify({
+      title: `Wicket! ${match.title}`,
+      body: `${ball.batter} dismissed · ${score.runs}/${score.wickets} after ${score.overs} overs`,
+      matchId: match.id,
+      seq: ball.seq,
+      tag: `wicket-${match.id}-${ball.cycle}-${ball.seq}`
+    });
+    const handleDeliveryError = (error, endpoint) => {
+      if (error.statusCode === 404 || error.statusCode === 410) {
+        deletePushSubscription.run(endpoint);
+      } else {
+        console.warn("Wicket push delivery failed:", error.message);
+      }
+    };
+    for (const row of subscriptions) {
+      try {
+        Promise.resolve(pushProvider.sendNotification(JSON.parse(row.subscription_json), payload))
+          .catch(error => handleDeliveryError(error, row.endpoint));
+      } catch (error) {
+        handleDeliveryError(error, row.endpoint);
+      }
+    }
+  }
 
   function getCurrentScore(matchId) {
     const match = statements.match.get(matchId);
@@ -674,6 +749,7 @@ function createApplication(options = {}) {
     const ball = encodeBall(statements.ballBySeq.get(inserted.lastInsertRowid));
     const score = getCurrentScore(matchId);
     sendToMatch(matchId, ball);
+    if (ball.isWicket) sendWicketPush(ball, score, fixtureDetails(match));
 
     const newLegalBalls = legalBalls + Number(isLegal);
     const overComplete = isLegal && newLegalBalls % 6 === 0;
@@ -765,6 +841,34 @@ function createApplication(options = {}) {
   }
 
   app.get("/api/health", (req, res) => res.json({ status: "ok" }));
+  app.get("/api/push/vapid-public-key", (req, res) => {
+    res.setHeader("Cache-Control", pushEnabled ? "public, max-age=3600" : "no-store");
+    res.json({ enabled: pushEnabled, publicKey: pushEnabled ? vapidPublicKey : null });
+  });
+  app.post("/api/push/subscribe", (req, res) => {
+    if (!pushEnabled) return res.status(503).json({ error: "Push notifications are not configured on this server" });
+    const subscription = req.body?.subscription;
+    const endpoint = subscription?.endpoint;
+    if (!isValidPushSubscription(subscription)) {
+      return res.status(400).json({ error: "Choose a valid browser push subscription" });
+    }
+    db.prepare(`
+      INSERT INTO push_subscriptions (endpoint, subscription_json)
+      VALUES (?, ?)
+      ON CONFLICT(endpoint) DO UPDATE SET
+        subscription_json = excluded.subscription_json,
+        created_at = CURRENT_TIMESTAMP
+    `).run(endpoint, JSON.stringify(subscription));
+    res.status(201).json({ subscribed: true });
+  });
+  app.delete("/api/push/subscribe", (req, res) => {
+    const endpoint = req.body?.endpoint;
+    if (typeof endpoint !== "string" || !isAllowedPushEndpoint(endpoint)) {
+      return res.status(400).json({ error: "Choose a valid browser push endpoint" });
+    }
+    deletePushSubscription.run(endpoint);
+    res.json({ subscribed: false });
+  });
 
   app.post("/api/auth/signup", async (req, res, next) => {
     try {
@@ -845,6 +949,20 @@ function createApplication(options = {}) {
       ...getCurrentScore(match.id)
     }));
     res.json({ matches });
+  });
+
+  app.get("/api/matches/:id/scorecard", (req, res) => {
+    const match = statements.match.get(req.params.id);
+    if (!match) return res.status(404).json({ error: "Match not found" });
+    const balls = db.prepare(`
+      SELECT * FROM balls WHERE match_id = ? AND cycle = ? ORDER BY seq ASC
+    `).all(match.id, match.cycle).map(encodeBall);
+    res.setHeader("Cache-Control", "no-store");
+    res.json({
+      match: { ...fixtureDetails(match), ...getCurrentScore(match.id) },
+      balls,
+      lastSeq: statements.latestMatchSeq.get(match.id).seq
+    });
   });
 
   app.get("/api/matches/:id/balls", (req, res) => {

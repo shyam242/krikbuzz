@@ -61,6 +61,101 @@ test("health and signup enforce server-assigned roles", async () => {
   assert.equal(simulated.body.ball.seq, 1);
 });
 
+test("the scorecard API snapshots the current cycle and the match-wide replay sequence", async () => {
+  const scorecardApplication = createApplication({ dbPath: ":memory:", startSimulator: false });
+  try {
+    await new Promise(resolve => scorecardApplication.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${scorecardApplication.server.address().port}`;
+    scorecardApplication.deliverBall("demo", "W");
+    const response = await fetch(`${url}/api/matches/demo/scorecard`);
+    const scorecard = await response.json();
+    assert.equal(response.status, 200);
+    assert.equal(scorecard.match.runs, 0);
+    assert.equal(scorecard.match.wickets, 1);
+    assert.equal(scorecard.balls.length, 1);
+    assert.equal(scorecard.lastSeq, 1);
+
+    scorecardApplication.db.prepare("UPDATE matches SET cycle = 2, innings = 1 WHERE id = 'demo'").run();
+    const nextCycle = await (await fetch(`${url}/api/matches/demo/scorecard`)).json();
+    assert.equal(nextCycle.match.cycle, 2);
+    assert.equal(nextCycle.balls.length, 0);
+    assert.equal(nextCycle.lastSeq, 1);
+  } finally {
+    if (scorecardApplication.server.listening) {
+      await new Promise(resolve => scorecardApplication.server.close(resolve));
+    }
+    scorecardApplication.close();
+  }
+});
+
+test("push subscriptions are validated and wickets are sent without blocking the simulator", async () => {
+  let staleSubscription = false;
+  const deliveries = [];
+  const vapidDetails = [];
+  const fakeWebPush = {
+    setVapidDetails: (...details) => vapidDetails.push(details),
+    sendNotification: (subscription, payload) => {
+      deliveries.push({ subscription, payload: JSON.parse(payload) });
+      return staleSubscription
+        ? Promise.reject(Object.assign(new Error("Subscription expired"), { statusCode: 410 }))
+        : Promise.resolve();
+    }
+  };
+  const pushApplication = createApplication({
+    dbPath: ":memory:",
+    startSimulator: false,
+    vapidPublicKey: "test-public-key",
+    vapidPrivateKey: "test-private-key",
+    webPush: fakeWebPush
+  });
+  try {
+    await new Promise(resolve => pushApplication.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${pushApplication.server.address().port}`;
+    const keyResponse = await fetch(`${url}/api/push/vapid-public-key`);
+    assert.deepEqual(await keyResponse.json(), { enabled: true, publicKey: "test-public-key" });
+    assert.equal(vapidDetails.length, 1);
+
+    const subscription = {
+      endpoint: "https://fcm.googleapis.com/fcm/send/test-endpoint",
+      keys: { p256dh: "p".repeat(80), auth: "a".repeat(20) }
+    };
+    const invalid = await fetch(`${url}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subscription: { ...subscription, endpoint: "https://example.invalid/push" } })
+    });
+    assert.equal(invalid.status, 400);
+
+    const subscribed = await fetch(`${url}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subscription })
+    });
+    assert.equal(subscribed.status, 201);
+    assert.equal(pushApplication.deliverBall("demo", "W").isWicket, true);
+    assert.equal(deliveries.length, 1);
+    assert.equal(deliveries[0].payload.matchId, "demo");
+    assert.match(deliveries[0].payload.body, /Rohit Sharma dismissed · 0\/1/);
+
+    staleSubscription = true;
+    pushApplication.deliverBall("demo", "W");
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(pushApplication.db.prepare("SELECT COUNT(*) AS count FROM push_subscriptions").get().count, 0);
+
+    const removed = await fetch(`${url}/api/push/subscribe`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ endpoint: subscription.endpoint })
+    });
+    assert.equal(removed.status, 200);
+  } finally {
+    if (pushApplication.server.listening) {
+      await new Promise(resolve => pushApplication.server.close(resolve));
+    }
+    pushApplication.close();
+  }
+});
+
 test("admin simulation controls manage the live match while fans are denied", async () => {
   const controlApplication = createApplication({ dbPath: ":memory:", startSimulator: false });
   try {
@@ -227,6 +322,27 @@ test("the cinematic story serves its local animation modules and source clip", a
 test("the service worker does not cache the Next.js homepage as a legacy static shell", async () => {
   const serviceWorker = await (await fetch(`${baseUrl}/sw.js`)).text();
   assert.doesNotMatch(serviceWorker, /const STATIC_ASSETS = \[\s*["']\/["']/);
+  assert.match(serviceWorker, /request\.mode === "navigate"/);
+  assert.match(serviceWorker, /SCORECARD_CACHE/);
+  assert.match(serviceWorker, /addEventListener\("push"/);
+  const manifest = await (await fetch(`${baseUrl}/manifest.webmanifest`)).json();
+  assert.equal(manifest.display, "standalone");
+  assert.equal(manifest.scope, "/");
+  assert.ok(manifest.icons.some(icon => icon.sizes === "any" && icon.type === "image/svg+xml"));
+  for (const size of ["192x192", "512x512"]) {
+    const icon = manifest.icons.find(item => item.sizes === size && item.type === "image/png");
+    assert.ok(icon, `manifest includes a ${size} PNG icon`);
+    assert.equal((await fetch(new URL(icon.src, baseUrl))).status, 200);
+  }
+
+  const html = await (await fetch(baseUrl)).text();
+  assert.match(html, /id="analytics-open"[^>]*>Advanced analytics/);
+  assert.match(html, /<dialog id="analytics-dialog"/);
+  const appScript = await (await fetch(`${baseUrl}/app.js`)).text();
+  assert.match(appScript, /svg\.append\(label\);\s*return label;/);
+  for (const chart of ["Manhattan", "Worm", "Run-rate progression", "Boundary & scoring distribution", "Partnerships"]) {
+    assert.ok(appScript.includes(chart), `analytics includes ${chart}`);
+  }
 });
 
 test("demo fixtures transition to the next match only after a chase is won", async () => {

@@ -4,13 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#080a10">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Krikbuzz">
+  <link rel="apple-touch-icon" href="/icons/icon-192.png">
   <meta name="description" content="Follow live cricket fixtures, ball-by-ball updates, match stories and fan predictions on Krikbuzz.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/mona-sans@5.3.0/wdth.css">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=53">
+  <link rel="stylesheet" href="/styles.css?v=65">
   <title>Krikbuzz Live · Match Centre</title>
 </head>
 <body>
@@ -21,6 +25,10 @@
     </a>
     <div class="top-actions">
       <span id="connection" class="connection"><i></i><span>Connecting</span></span>
+      <button id="notification-button" class="button button-outline notification-button" type="button" aria-label="Enable wicket alerts" aria-pressed="false" disabled title="Checking notification support">
+        <span class="notification-icon" aria-hidden="true">🔔</span>
+        <span id="notification-button-label" class="notification-button-label">Wicket alerts</span>
+      </button>
       <button id="auth-button" class="button button-outline" type="button">Sign in</button>
       <span id="user-name" class="user-name" hidden></span>
       <button id="signout-button" class="button button-outline" type="button" hidden>Sign out</button>
@@ -82,6 +90,7 @@
     <nav class="match-tabs" aria-label="Match sections">
       <a href="#live-match" aria-current="page">Live</a>
       <button id="scorecard-open" type="button" aria-haspopup="dialog">Scorecard</button>
+      <button id="analytics-open" type="button" aria-haspopup="dialog">Advanced analytics</button>
     </nav>
 
     <section id="live-match" class="match-dashboard" aria-labelledby="match-title">
@@ -384,7 +393,19 @@
       <div id="scorecard-content"></div>
     </div>
   </dialog>
+  <dialog id="analytics-dialog" class="scorecard-dialog analytics-dialog" aria-labelledby="analytics-title">
+    <header class="scorecard-dialog-header">
+      <div>
+        <span class="scorecard-kicker">KRIKBUZZ <i aria-hidden="true">/</i> MATCH INSIGHTS</span>
+        <h2 id="analytics-title">Advanced analytics</h2>
+        <p id="analytics-match-title">India vs Australia</p>
+      </div>
+      <button id="analytics-close" class="scorecard-close" type="button" aria-label="Close advanced analytics">×</button>
+    </header>
+    <div id="analytics-summary" class="analytics-summary" aria-label="Match analytics totals"></div>
+    <div id="analytics-content" class="analytics-pane" aria-live="polite"></div>
+  </dialog>
   <script type="module" src="/cinematic-intro.js?v=13"></script>
-  <script src="/app.js?v=20" defer></script>
+  <script src="/app.js?v=31" defer></script>
 </body>
 </html>

@@ -7,5 +7,5 @@ export default function HomePage() {
   const body = source.match(/<body[^>]*>([\s\S]*?)<\/body>/i)?.[1];
   const markup = body?.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "") || "";
 
-  return <div className="min-h-screen" dangerouslySetInnerHTML={{ __html: markup }} />;
+  return <div className="min-h-screen" suppressHydrationWarning dangerouslySetInnerHTML={{ __html: markup }} />;
 }

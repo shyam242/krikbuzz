@@ -14,6 +14,22 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000). For production, run `npm run build` and then `npm start`; both modes use the Express custom server to provide the Next.js frontend and existing API/WebSocket services. The active fixture produces a delivery every 2.5 seconds; use `SIMULATOR_INTERVAL_MS` to change the interval (maximum 3000 ms). A T20 match ends when its chase succeeds, the batting side is all out, or 20 overs are complete, then the next ordered fixture goes live. SQLite is stored in `data/krikbuzz.db`; set `DATABASE_PATH` to use another file. Environment variables are loaded from `.env` using dotenv and can also be supplied by the shell.
 
+## PWA, offline scores, and wicket alerts
+
+Krikbuzz can be installed from a supported browser. After the site has loaded online and its service worker is active, it caches the app shell and the latest scorecard for each match; those saved scores remain available when the network is unavailable. Wicket alerts are optional: use **Wicket alerts** in the page to request browser permission and subscribe this device. Notifications require browser support and permission, and remote push requires HTTPS (localhost is suitable for development).
+
+To enable remote wicket push, generate a VAPID key pair:
+
+```powershell
+npx web-push generate-vapid-keys
+```
+
+Copy the generated public and private keys into `.env` as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and set `VAPID_SUBJECT` to a contact mailto or website URL. Keep the private key secret and out of source control. Without a configured key pair the app still runs, but remote push subscriptions are unavailable.
+
+## Advanced match analytics
+
+Open **Advanced analytics** beside the scorecard to view the current fixture's Manhattan chart, cumulative-score worm, run-rate progression, boundary/scoring distribution, and partnership stands. Charts update with deliveries and are calculated from the selected match cycle, so they start fresh when that fixture begins a new round. Partnership totals show team runs and legal balls between wickets; the simulator does not currently record non-striker identities, so player-pair names are not displayed.
+
 ## Cinematic intro tuning
 
 The scroll and glass settings live in `public/cinematic-config.js`. `scrollDistanceVh` controls the pinned travel; `seekFrameRate` caps video seeks; `videoEndProgress`, `approachEndProgress`, `impactStartProgress`, `impactEndProgress`, and `explosionEndProgress` set the clip, approach, impact, and release points. After the glass impact, the text-only KRIKBUZZ wordmark grows toward the viewer and fades away; `storyBeats` and the logo progress values sequence the film's chapter cards and wordmark. `impactPoint` is normalized to the source video frame. `fragmentCount`, `explosionStrength`, `cursorStartProgress`, `cursorRepulsionRadius`, `springStiffness`, and `springDamping` tune the deterministic glass and pointer response. `soundCues` defines distinct synthesized accents at scroll milestones; the intro starts muted and the visitor can enable the supplied clip's soundtrack and sound effects with the Sound button. Cursor position steers cue panning and pitch. `mobileFragmentCount` and the pixel-ratio limits cap mobile rendering cost. The source remains a 3840 × 2160 video; scrubbing keeps at most one video seek in flight so rapid scrolling does not queue stale frames.
@@ -37,6 +53,10 @@ Ball-by-ball commentary always uses the deterministic templates in `commentary-t
 | `POST` | `/api/auth/login` | Public; `{ "email", "password" }` |
 | `GET` | `/api/matches` | Public |
 | `GET` | `/api/matches/:id/balls?since=0` | Public; ordered balls after the sequence |
+| `GET` | `/api/matches/:id/scorecard` | Public; latest scorecard snapshot for offline caching |
+| `GET` | `/api/push/vapid-public-key` | Public; returns the configured public key or indicates push is unavailable |
+| `POST` | `/api/push/subscribe` | Public; `{ "subscription" }` from the browser Push API |
+| `DELETE` | `/api/push/subscribe` | Public; `{ "endpoint" }` to remove this browser subscription |
 | `GET` | `/api/matches/:id/summary?cycle=1&type=innings&innings=1` | Public; three-point completed-innings summary (`type=match` for the match recap) |
 | `WS` | `/ws?matchId=demo&since=0` | Public; replay followed by live `ball` messages |
 | `POST` | `/api/matches/:id/predictions` | Bearer token; `{ "innings", "over", "bucket" }` |
