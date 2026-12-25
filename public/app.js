@@ -1,0 +1,1327 @@
+(() => {
+  const $ = selector => document.querySelector(selector);
+  const api = async (path, options = {}) => {
+    const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const response = await fetch(path, { ...options, headers });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      if (response.status === 401 && state.token) clearSession();
+      throw new Error(body.error || `Request failed (${response.status})`);
+    }
+    return body;
+  };
+  const state = {
+    token: localStorage.getItem("krikbuzz-token") || "",
+    user: null,
+    socket: null,
+    reconnectTimer: null,
+    reconnectDelay: 800,
+    reconnectAttempt: 0,
+    lastSeq: Number(localStorage.getItem("krikbuzz-seq") || 0),
+    balls: [],
+    feedExpanded: false,
+    matches: [],
+    match: null,
+    matchId: "demo",
+    score: { runs: 0, wickets: 0, legalBalls: 0, runRate: 0, innings: 1, cycle: 1 },
+    chat: [],
+    summaryKeys: new Set(),
+    authMode: "login",
+    noticeTimer: null,
+    simulation: { running: false, intervalMs: 2500 },
+    simulationBusy: false,
+    adminVerified: false,
+    scorecardInnings: 1
+  };
+
+  function showNotice(message, success = false) {
+    const notice = $("#notice");
+    notice.textContent = message;
+    notice.classList.toggle("success", success);
+    notice.hidden = false;
+    clearTimeout(state.noticeTimer);
+    state.noticeTimer = setTimeout(() => { notice.hidden = true; }, 5000);
+  }
+
+  function setConnection(status, label) {
+    const badge = $("#connection");
+    badge.className = `connection ${status}`;
+    badge.querySelector("span").textContent = label;
+  }
+
+  function setSession(user, token) {
+    state.user = user;
+    state.token = token;
+    state.adminVerified = false;
+    localStorage.setItem("krikbuzz-token", token);
+    localStorage.setItem("krikbuzz-user", JSON.stringify(user));
+    $("#auth-button").hidden = true;
+    $("#signout-button").hidden = false;
+    $("#user-name").hidden = false;
+    $("#user-name").textContent = user.name;
+    $("#chat-input").placeholder = "Say something nice…";
+    $("#chat-input").disabled = false;
+    renderChat();
+    updatePredictionAccess();
+    renderAdminPanel();
+    refreshSimulationStatus();
+  }
+
+  function clearSession() {
+    state.user = null;
+    state.token = "";
+    localStorage.removeItem("krikbuzz-token");
+    localStorage.removeItem("krikbuzz-user");
+    $("#auth-button").hidden = false;
+    $("#signout-button").hidden = true;
+    $("#user-name").hidden = true;
+    $("#chat-input").placeholder = "Sign in to join the stand…";
+    $("#chat-input").disabled = true;
+    delete $("#predict-button").dataset.lockedKey;
+    state.simulationBusy = false;
+    state.adminVerified = false;
+    renderChat();
+    renderAdminPanel();
+    updatePredictionAccess();
+  }
+
+  function updatePredictionAccess() {
+    const signedIn = Boolean(state.user);
+    const active = state.match?.status === "live";
+    $("#predict-button").disabled = !signedIn || !active || $("#predict-button").dataset.locked === "true";
+    $("#prediction-options").disabled = !signedIn || !active || $("#predict-button").dataset.locked === "true";
+    if (!active) $("#prediction-message").textContent = "Predictions are available for the live match.";
+    else if (!signedIn) $("#prediction-message").textContent = "Sign in to lock your prediction before the over starts.";
+  }
+
+  function renderAdminPanel() {
+    const panel = $("#admin-simulator");
+    const isAdmin = state.adminVerified && state.user?.role === "admin";
+    panel.hidden = !isAdmin;
+    if (!isAdmin) return;
+
+    $("#admin-match-id").textContent = state.matchId;
+    $("#admin-match-title").textContent = state.match?.title || "Loading match…";
+    const status = $("#admin-simulation-status");
+    status.dataset.state = state.simulation.running ? "running" : "paused";
+    status.querySelector("span").textContent = state.simulation.running ? "Running" : "Paused";
+
+    const live = state.match?.status === "live";
+    $("#admin-simulation-start").disabled = state.simulationBusy || state.simulation.running;
+    $("#admin-simulation-pause").disabled = state.simulationBusy || !state.simulation.running;
+    $("#admin-simulation-next").disabled = state.simulationBusy || !live;
+    $("#admin-simulation-restart").disabled = state.simulationBusy || !live;
+    panel.querySelectorAll("[data-delivery-runs]").forEach(button => {
+      button.disabled = state.simulationBusy || !live;
+    });
+    const interval = $("#admin-simulation-interval");
+    const intervalValue = String(state.simulation.intervalMs);
+    if (![...interval.options].some(option => option.value === intervalValue)) {
+      const option = document.createElement("option");
+      option.value = intervalValue;
+      option.textContent = `${(state.simulation.intervalMs / 1000).toFixed(1)} seconds per delivery`;
+      interval.append(option);
+    }
+    interval.value = intervalValue;
+    interval.disabled = state.simulationBusy;
+  }
+
+  async function refreshSimulationStatus() {
+    if (state.user?.role !== "admin") return;
+    try {
+      const simulation = await api(`/api/matches/${encodeURIComponent(state.matchId)}/simulation`);
+      state.adminVerified = true;
+      state.simulation = { running: simulation.running, intervalMs: simulation.intervalMs };
+      renderAdminPanel();
+    } catch (error) {
+      if (error.message === "Admin role required") {
+        state.adminVerified = false;
+        $("#admin-simulator").hidden = true;
+        return;
+      }
+      $("#admin-simulation-feedback").textContent = `Could not load simulator controls: ${error.message}`;
+    }
+  }
+
+  async function controlSimulation(action, intervalMs) {
+    if (!state.adminVerified || state.user?.role !== "admin") return;
+    state.simulationBusy = true;
+    renderAdminPanel();
+    const payload = { action };
+    if (intervalMs !== undefined) payload.intervalMs = intervalMs;
+    try {
+      const simulation = await api(`/api/matches/${encodeURIComponent(state.matchId)}/simulation`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      state.simulation = { running: simulation.running, intervalMs: simulation.intervalMs };
+      $("#admin-simulation-feedback").textContent =
+        action === "start" ? "Simulation started."
+          : action === "pause" ? "Simulation paused."
+            : `Delivery interval set to ${(simulation.intervalMs / 1000).toFixed(1)} seconds.`;
+    } catch (error) {
+      $("#admin-simulation-feedback").textContent = `Simulator control failed: ${error.message}`;
+    } finally {
+      state.simulationBusy = false;
+      renderAdminPanel();
+    }
+  }
+
+  async function generateAdminDelivery(runs) {
+    if (!state.adminVerified || state.user?.role !== "admin") return;
+    state.simulationBusy = true;
+    renderAdminPanel();
+    const payload = runs === undefined ? {} : { runs };
+    try {
+      const { ball } = await api(`/api/matches/${encodeURIComponent(state.matchId)}/simulate`, {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      applyBall(ball);
+      $("#admin-simulation-feedback").textContent = runs === undefined
+        ? "Next delivery generated."
+        : `Delivery generated: ${runs === "W" ? "wicket" : `${runs} run${runs === 1 ? "" : "s"}`}.`;
+    } catch (error) {
+      $("#admin-simulation-feedback").textContent = `Delivery failed: ${error.message}`;
+    } finally {
+      state.simulationBusy = false;
+      renderAdminPanel();
+    }
+  }
+
+  async function restartAdminMatch() {
+    if (!state.adminVerified || state.user?.role !== "admin") return;
+    state.simulationBusy = true;
+    renderAdminPanel();
+    try {
+      const result = await api(`/api/matches/${encodeURIComponent(state.matchId)}/restart`, {
+        method: "POST",
+        body: JSON.stringify({})
+      });
+      await loadMatch(state.matchId);
+      $("#admin-simulation-feedback").textContent = `Match restarted · cycle ${result.cycle}.`;
+    } catch (error) {
+      $("#admin-simulation-feedback").textContent = `Restart failed: ${error.message}`;
+    } finally {
+      state.simulationBusy = false;
+      renderAdminPanel();
+    }
+  }
+
+  function updateTeam(prefix, team) {
+    $(`#${prefix}-code`).textContent = team.code;
+    $(`#${prefix}-name`).textContent = team.name;
+    const initial = $(`#${prefix}-initial`);
+    initial.setAttribute("aria-label", `${team.name} team`);
+    initial.className = `team-initial team-initial-${prefix}`;
+    initial.textContent = team.name.trim().charAt(0).toUpperCase();
+  }
+
+  function updateScore() {
+    if (!state.match) return;
+    const home = { name: state.match.homeTeam, code: state.match.homeCode };
+    const away = { name: state.match.awayTeam, code: state.match.awayCode };
+    const batting = state.score.innings === 2 ? away : home;
+    const opponent = state.score.innings === 2 ? home : away;
+    updateTeam("batting", batting);
+    updateTeam("opponent", opponent);
+    const matchStatus = state.match.status === "live" ? "LIVE" : state.match.status.toUpperCase();
+    $("#batting-label").textContent = matchStatus;
+    $("#batting-context").textContent = `Batting · ${state.score.innings === 2 ? "chasing" : "first innings"}`;
+    $("#match-title").textContent = state.match.title;
+    $("#match-meta").textContent = `Demo match · ${state.match.format}`;
+    $("#match-badge-label").textContent = `Match ${String(state.match.demoOrder).padStart(2, "0")} · ${
+      state.match.status === "live" ? `Innings ${state.score.innings}` : matchStatus
+    }`;
+    $("#score").innerHTML = `${state.score.runs}<span>/</span>${state.score.wickets}`;
+    $("#overs").textContent = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6} overs`;
+    $("#run-rate").textContent = Number(state.score.runRate || 0).toFixed(2);
+    $("#wickets-stat").textContent = `${state.score.wickets} / 10`;
+    $("#legal-balls").textContent = String(state.score.legalBalls);
+    $("#cycle-label").textContent = `${state.match.title} · ${state.match.format}`;
+    $("#score-note-text").textContent = state.match.result || (
+      state.match.status === "live" ? "Every ball, as it happens" : `Match ${state.match.status}`
+    );
+    $("#chase-stat").hidden = state.match.status !== "live" || state.score.innings !== 2;
+    $("#runs-required").textContent = state.score.runsRequired === null || state.score.runsRequired === undefined
+      ? "—"
+      : `Need ${state.score.runsRequired} off ${state.score.ballsRemaining} balls`;
+    if ($("#experience-score")) {
+      $("#experience-score-status").textContent = state.match.status === "live" ? "LIVE SCORE" : state.match.status.toUpperCase();
+      $("#experience-format").textContent = state.match.format;
+      $("#experience-batting").textContent = batting.name;
+      $("#experience-score").textContent = `${state.score.runs}/${state.score.wickets}`;
+      $("#experience-preview-overs").textContent = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6} overs`;
+      $("#experience-preview-rate").textContent = `CRR ${Number(state.score.runRate || 0).toFixed(2)}`;
+    }
+    renderBatters();
+    renderOver();
+    updatePredictionOver();
+    updateSelectedMatchScore();
+    if ($("#scorecard-dialog").open) renderScorecard();
+    try {
+      localStorage.setItem("krikbuzz-score", JSON.stringify(state.score));
+    } catch { /* Storage may be disabled or full. */ }
+  }
+
+  function renderBatters() {
+    const totals = new Map();
+    for (const ball of state.balls) {
+      if (ball.cycle !== state.score.cycle || ball.innings !== state.score.innings) continue;
+      const current = totals.get(ball.batter) || { runs: 0, balls: 0 };
+      current.runs += ball.runs;
+      if (ball.extraType !== "wide") current.balls++;
+      totals.set(ball.batter, current);
+    }
+    const ordered = [...totals.keys()].sort((a, b) => totals.get(b).runs - totals.get(a).runs);
+    const names = [...ordered, "Awaiting batter"].slice(0, 2);
+    names.forEach((name, index) => {
+      const score = totals.get(name) || { runs: 0, balls: 0 };
+      const position = index === 0 ? "one" : "two";
+      $(`#batter-${position}-name`).textContent = name;
+      $(`#batter-${position}-avatar`).textContent = initials(name);
+      $(`#batter-${position}-runs`).innerHTML = `${score.runs} <small>(${score.balls})</small>`;
+    });
+    $("#batter-two-avatar").className = "player-avatar avatar-orange";
+    $("#striker-mark").hidden = true;
+    const inningsOne = state.balls.filter(ball => ball.cycle === state.score.cycle && ball.innings === 1);
+    if (state.score.innings === 1 || inningsOne.length === 0) {
+      $("#opponent-score").textContent = "Yet to bat";
+      $("#opponent-overs").textContent = "1st innings";
+      $("#opponent-score").className = "yet-to-bat";
+    } else {
+      const runs = inningsOne.reduce((total, ball) => total + ball.totalRuns, 0);
+      const wickets = inningsOne.reduce((total, ball) => total + Number(ball.isWicket), 0);
+      const legalBalls = inningsOne.reduce((total, ball) => total + Number(ball.isLegal), 0);
+      $("#opponent-score").textContent = `${runs}/${wickets}`;
+      $("#opponent-overs").textContent = `${Math.floor(legalBalls / 6)}.${legalBalls % 6} overs`;
+      $("#opponent-score").className = "";
+    }
+  }
+
+  function renderScorecard() {
+    if (!state.match) return;
+    const cycleBalls = state.balls.filter(ball => ball.cycle === state.score.cycle);
+    const hasSecondInnings = state.match.innings === 2 || cycleBalls.some(ball => ball.innings === 2);
+    const secondTab = $("#scorecard-tab-2");
+    secondTab.disabled = !hasSecondInnings;
+    if (!hasSecondInnings && state.scorecardInnings === 2) state.scorecardInnings = 1;
+
+    document.querySelectorAll("[data-scorecard-innings]").forEach(tab => {
+      const selected = Number(tab.dataset.scorecardInnings) === state.scorecardInnings;
+      tab.setAttribute("aria-selected", String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+    const selectedTab = document.querySelector(`[data-scorecard-innings="${state.scorecardInnings}"]`);
+    $("#scorecard-pane").setAttribute("aria-labelledby", selectedTab.id);
+
+    const innings = state.scorecardInnings;
+    const balls = cycleBalls.filter(ball => ball.innings === innings);
+    const totalRuns = balls.reduce((total, ball) => total + ball.totalRuns, 0);
+    const wickets = balls.reduce((total, ball) => total + Number(ball.isWicket), 0);
+    const legalBalls = balls.reduce((total, ball) => total + Number(ball.isLegal), 0);
+    const overs = `${Math.floor(legalBalls / 6)}.${legalBalls % 6}`;
+    const runRate = legalBalls ? (totalRuns / (legalBalls / 6)).toFixed(2) : "0.00";
+    const battingTeam = innings === 1 ? state.match.homeTeam : state.match.awayTeam;
+
+    $("#scorecard-title").textContent = `${battingTeam} innings`;
+    $("#scorecard-match-title").textContent = `${state.match.title} · ${innings === 1 ? "1st" : "2nd"} innings`;
+    $("#scorecard-total").textContent = `${totalRuns}/${wickets}`;
+    $("#scorecard-overs").textContent = overs;
+    $("#scorecard-rate").textContent = runRate;
+
+    const content = $("#scorecard-content");
+    content.replaceChildren();
+    if (!balls.length) {
+      const empty = document.createElement("p");
+      empty.className = "scorecard-empty";
+      empty.textContent = "No deliveries recorded in this innings yet.";
+      content.append(empty);
+      return;
+    }
+
+    const batters = new Map();
+    const bowlers = new Map();
+    const oversByBowler = new Map();
+    const falls = [];
+    let wideRuns = 0;
+    let noBallRuns = 0;
+    let cumulativeRuns = 0;
+    let cumulativeWickets = 0;
+
+    for (const ball of balls) {
+      const batter = batters.get(ball.batter) || {
+        name: ball.batter, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false
+      };
+      batter.runs += ball.runs;
+      if (ball.extraType !== "wide") batter.balls++;
+      if (ball.runs === 4) batter.fours++;
+      if (ball.runs === 6) batter.sixes++;
+      if (ball.isWicket) {
+        batter.dismissed = true;
+        cumulativeWickets++;
+        cumulativeRuns += ball.totalRuns;
+        falls.push(`${cumulativeWickets}-${cumulativeRuns} · ${ball.batter} (${ball.overLabel})`);
+      } else {
+        cumulativeRuns += ball.totalRuns;
+      }
+      batters.set(ball.batter, batter);
+
+      const bowler = bowlers.get(ball.bowler) || {
+        name: ball.bowler, legalBalls: 0, runs: 0, wickets: 0, maidens: 0
+      };
+      bowler.legalBalls += Number(ball.isLegal);
+      bowler.runs += ball.totalRuns;
+      bowler.wickets += Number(ball.isWicket);
+      bowlers.set(ball.bowler, bowler);
+
+      const overKey = `${ball.bowler}:${ball.over}`;
+      const over = oversByBowler.get(overKey) || { bowler: ball.bowler, legalBalls: 0, runs: 0 };
+      over.legalBalls += Number(ball.isLegal);
+      over.runs += ball.totalRuns;
+      oversByBowler.set(overKey, over);
+
+      if (ball.extraType === "wide") wideRuns += ball.extras;
+      if (ball.extraType === "no-ball") noBallRuns += ball.extras;
+    }
+    for (const over of oversByBowler.values()) {
+      if (over.legalBalls === 6 && over.runs === 0) bowlers.get(over.bowler).maidens++;
+    }
+
+    const section = (title, detail) => {
+      const wrapper = document.createElement("section");
+      wrapper.className = "scorecard-section";
+      const heading = document.createElement("div");
+      heading.className = "scorecard-section-heading";
+      const label = document.createElement("h3");
+      label.textContent = title;
+      const note = document.createElement("span");
+      note.textContent = detail;
+      heading.append(label, note);
+      wrapper.append(heading);
+      return wrapper;
+    };
+    const makeTable = (headers, className) => {
+      const wrapper = document.createElement("div");
+      wrapper.className = "scorecard-table-wrap";
+      const table = document.createElement("table");
+      table.className = className;
+      const head = document.createElement("thead");
+      const headerRow = document.createElement("tr");
+      headers.forEach((text, index) => {
+        const cell = document.createElement("th");
+        cell.scope = "col";
+        cell.textContent = text;
+        if (index > 0) cell.className = "scorecard-number";
+        headerRow.append(cell);
+      });
+      head.append(headerRow);
+      table.append(head, document.createElement("tbody"));
+      wrapper.append(table);
+      return { table, body: table.tBodies[0], wrapper };
+    };
+    const appendCell = (row, value, className) => {
+      const cell = document.createElement("td");
+      if (className) cell.className = className;
+      cell.textContent = String(value);
+      row.append(cell);
+      return cell;
+    };
+
+    const battingSection = section("Batting", "R · B · 4s · 6s · strike rate");
+    const batting = makeTable(["Batter", "R", "B", "4s", "6s", "SR"], "scorecard-table");
+    for (const player of batters.values()) {
+      const row = document.createElement("tr");
+      const name = document.createElement("th");
+      name.scope = "row";
+      const playerName = document.createElement("strong");
+      playerName.textContent = player.name;
+      const dismissal = document.createElement("small");
+      dismissal.textContent = player.dismissed ? "out" : "not out";
+      name.append(playerName, dismissal);
+      row.append(name);
+      appendCell(row, player.runs, "scorecard-number scorecard-emphasis");
+      appendCell(row, player.balls, "scorecard-number");
+      appendCell(row, player.fours, "scorecard-number");
+      appendCell(row, player.sixes, "scorecard-number");
+      appendCell(row, player.balls ? (player.runs * 100 / player.balls).toFixed(1) : "0.0", "scorecard-number");
+      batting.body.append(row);
+    }
+    const extrasRow = document.createElement("tr");
+    const extrasLabel = document.createElement("th");
+    extrasLabel.scope = "row";
+    extrasLabel.textContent = "Extras";
+    extrasRow.append(extrasLabel);
+    const extrasCell = appendCell(
+      extrasRow,
+      `${balls.reduce((total, ball) => total + ball.extras, 0)} (wd ${wideRuns}, nb ${noBallRuns})`
+    );
+    extrasCell.colSpan = 5;
+    batting.body.append(extrasRow);
+    const totalRow = document.createElement("tr");
+    totalRow.className = "scorecard-total-row";
+    const totalLabel = document.createElement("th");
+    totalLabel.scope = "row";
+    totalLabel.textContent = "Total";
+    totalRow.append(totalLabel);
+    const totalCell = appendCell(totalRow, `${totalRuns}/${wickets}`, "scorecard-number");
+    totalCell.colSpan = 5;
+    batting.body.append(totalRow);
+    battingSection.append(batting.wrapper);
+    content.append(battingSection);
+
+    const bowlingSection = section("Bowling", "O · M · R · W · economy");
+    const bowling = makeTable(["Bowler", "O", "M", "R", "W", "Econ"], "scorecard-table");
+    for (const bowler of bowlers.values()) {
+      const row = document.createElement("tr");
+      const name = document.createElement("th");
+      name.scope = "row";
+      name.textContent = bowler.name;
+      row.append(name);
+      appendCell(row, `${Math.floor(bowler.legalBalls / 6)}.${bowler.legalBalls % 6}`, "scorecard-number");
+      appendCell(row, bowler.maidens, "scorecard-number");
+      appendCell(row, bowler.runs, "scorecard-number");
+      appendCell(row, bowler.wickets, "scorecard-number scorecard-emphasis");
+      appendCell(
+        row,
+        bowler.legalBalls ? (bowler.runs / (bowler.legalBalls / 6)).toFixed(2) : "—",
+        "scorecard-number"
+      );
+      bowling.body.append(row);
+    }
+    bowlingSection.append(bowling.wrapper);
+    content.append(bowlingSection);
+
+    const extrasSummary = document.createElement("p");
+    extrasSummary.className = "scorecard-extras";
+    extrasSummary.textContent = `Extras: ${balls.reduce((total, ball) => total + ball.extras, 0)} · Wides ${wideRuns} · No-balls ${noBallRuns}`;
+    content.append(extrasSummary);
+
+    if (falls.length) {
+      const fallSection = section("Fall of wickets", `${falls.length} wicket${falls.length === 1 ? "" : "s"}`);
+      const fallList = document.createElement("ol");
+      fallList.className = "scorecard-falls";
+      for (const fall of falls) {
+        const item = document.createElement("li");
+        item.textContent = fall;
+        fallList.append(item);
+      }
+      fallSection.append(fallList);
+      content.append(fallSection);
+    }
+  }
+
+  function renderOver() {
+    const activeOver = Math.floor(state.score.legalBalls / 6) + 1;
+    const current = state.balls.filter(ball =>
+      ball.cycle === state.score.cycle && ball.innings === state.score.innings && ball.over === activeOver
+    ).slice(-6);
+    const container = $("#over-balls");
+    container.replaceChildren();
+    for (const ball of current) {
+      const item = document.createElement("i");
+      item.textContent = ball.isWicket ? "W" : ball.extraType ? "Wd" : String(ball.totalRuns);
+      if (ball.isWicket) item.className = "wicket";
+      else if (ball.runs >= 4) item.className = "boundary";
+      container.append(item);
+    }
+    for (let index = current.length; index < 6; index++) {
+      const empty = document.createElement("i");
+      empty.className = "over-ball-empty";
+      empty.setAttribute("aria-hidden", "true");
+      container.append(empty);
+    }
+  }
+
+  function resultLabel(ball) {
+    if (ball.isWicket) return "W";
+    if (ball.extraType === "wide") return "WD";
+    if (ball.extraType === "no-ball") return "NB";
+    if (ball.runs === 0) return "•";
+    return ball.runs === 4 ? "4" : ball.runs === 6 ? "6" : String(ball.runs);
+  }
+
+  function renderFeed() {
+    const feed = $("#ball-feed");
+    const empty = $("#feed-empty");
+    empty.hidden = state.balls.length > 0;
+    $("#feed-state").textContent = state.balls.length ? `${state.balls.length} deliveries` : "Waiting for first ball";
+    feed.replaceChildren();
+    const displayedBalls = state.feedExpanded ? state.balls : state.balls.slice(-10);
+    for (const ball of [...displayedBalls].reverse()) {
+      const item = document.createElement("li");
+      item.className = "ball-row";
+      const over = document.createElement("span");
+      over.className = "ball-over";
+      over.textContent = ball.overLabel;
+      const result = document.createElement("span");
+      result.className = "ball-result";
+      if (ball.isWicket) result.classList.add("wicket");
+      else if (ball.runs >= 4) result.classList.add("boundary");
+      else if (ball.extraType) result.classList.add("extra");
+      result.textContent = resultLabel(ball);
+      const commentary = document.createElement("span");
+      commentary.className = "ball-commentary";
+      commentary.textContent = ball.commentary || fallbackBallText(ball);
+      item.append(over, result, commentary);
+      feed.append(item);
+    }
+    const feedToggle = $("#feed-toggle");
+    feedToggle.hidden = state.balls.length <= 10;
+    feedToggle.setAttribute("aria-expanded", String(state.feedExpanded));
+    feedToggle.textContent = state.feedExpanded
+      ? "Show latest 10 deliveries ↑"
+      : `Show all ${state.balls.length} deliveries ↓`;
+    const recentFeed = $("#score-recent-feed");
+    recentFeed.replaceChildren();
+    for (const ball of [...state.balls].reverse().slice(0, 2)) {
+      const item = document.createElement("li");
+      item.className = "score-recent-item";
+      const over = document.createElement("span");
+      over.className = "score-recent-over";
+      over.textContent = ball.overLabel;
+      const result = document.createElement("span");
+      result.className = "score-recent-result";
+      if (ball.isWicket) result.textContent = "Wicket";
+      else if (ball.extraType === "wide") result.textContent = "Wide";
+      else if (ball.extraType === "no-ball") result.textContent = "No ball";
+      else if (ball.runs === 4) result.textContent = "Four";
+      else if (ball.runs === 6) result.textContent = "Six";
+      else if (ball.runs === 0) result.textContent = "Dot";
+      else result.textContent = `${ball.runs} run${ball.runs === 1 ? "" : "s"}`;
+      if (ball.isWicket) result.classList.add("wicket");
+      else if (ball.runs >= 4) result.classList.add("boundary");
+      const commentary = document.createElement("span");
+      commentary.className = "score-recent-commentary";
+      commentary.textContent = ball.commentary || fallbackBallText(ball);
+      item.append(over, result, commentary);
+      recentFeed.append(item);
+    }
+    renderStories();
+  }
+
+  function storyTitle(ball) {
+    if (ball.isWicket) return "A wicket falls";
+    if (ball.extraType === "wide") return "A wide adds an extra";
+    if (ball.extraType === "no-ball") return "A no-ball adds an extra";
+    if (ball.runs === 0) return "No runs from this ball";
+    return `${ball.runs} run${ball.runs === 1 ? "" : "s"} added`;
+  }
+
+  function renderStories() {
+    const feed = $("#story-feed");
+    const empty = $("#story-empty");
+    const wasAtEnd = feed.scrollLeft + feed.clientWidth >= feed.scrollWidth - 8;
+    const balls = state.balls.slice(-6);
+    empty.hidden = balls.length > 0;
+    const existing = new Map([...feed.children].map(card => [Number(card.dataset.seq), card]));
+    for (const ball of balls) {
+      let card = existing.get(ball.seq);
+      if (card) {
+        existing.delete(ball.seq);
+        const summary = card.querySelector("p");
+        const text = ball.commentary || fallbackBallText(ball);
+        if (summary.textContent !== text) summary.textContent = text;
+        continue;
+      }
+      card = document.createElement("article");
+      card.className = "story-card";
+      card.dataset.seq = String(ball.seq);
+      const meta = document.createElement("span");
+      meta.className = "story-card-meta";
+      meta.textContent = `DELIVERY ${ball.overLabel} · ${resultLabel(ball)}`;
+      const title = document.createElement("h3");
+      title.textContent = storyTitle(ball);
+      const summary = document.createElement("p");
+      summary.textContent = ball.commentary || fallbackBallText(ball);
+      card.append(meta, title, summary);
+      feed.append(card);
+    }
+    existing.forEach(card => card.remove());
+    if (wasAtEnd) feed.scrollLeft = feed.scrollWidth;
+  }
+
+  function fallbackBallText(ball) {
+    if (ball.isWicket) return `Wicket! ${ball.batter} is out.`;
+    if (ball.extraType) return `${ball.extraType === "wide" ? "Wide" : "No-ball"}, one extra.`;
+    if (ball.runs === 0) return `${ball.batter} keeps it out for no run.`;
+    return `${ball.batter} takes ${ball.runs} run${ball.runs === 1 ? "" : "s"}.`;
+  }
+
+  function applyBall(ball) {
+    if (!Number.isSafeInteger(ball.seq) || ball.seq <= state.lastSeq) return;
+    state.lastSeq = ball.seq;
+    localStorage.setItem("krikbuzz-seq", String(ball.seq));
+    state.balls.push(ball);
+    if (ball.cycle === state.score.cycle && ball.innings === state.score.innings) {
+      state.score.runs += ball.totalRuns;
+      state.score.wickets += Number(ball.isWicket);
+      state.score.legalBalls += Number(ball.isLegal);
+      state.score.runRate = state.score.legalBalls
+        ? Number((state.score.runs * 6 / state.score.legalBalls).toFixed(2))
+        : 0;
+      if (state.score.innings === 1) state.score.firstInningsRuns += ball.totalRuns;
+      else state.score.runsRequired = Math.max(0, state.score.firstInningsRuns + 1 - state.score.runs);
+      state.score.ballsRemaining = Math.max(0, 120 - state.score.legalBalls);
+      state.match.runs = state.score.runs;
+      state.match.wickets = state.score.wickets;
+      state.match.legalBalls = state.score.legalBalls;
+      state.match.overs = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6}`;
+      updateScore();
+    }
+    renderFeed();
+  }
+
+  function renderMatchRail() {
+    const rail = $("#match-list");
+    if (!rail) return;
+    rail.replaceChildren();
+    for (const match of state.matches) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = `match-card${match.id === state.matchId ? " selected" : ""}`;
+      card.setAttribute("aria-pressed", String(match.id === state.matchId));
+      const status = document.createElement("span");
+      status.className = `match-card-status ${match.status}`;
+      status.textContent = match.status === "live" ? "LIVE NOW" : match.status.toUpperCase();
+      const teams = document.createElement("span");
+      teams.className = "match-card-teams";
+      teams.textContent = `${match.homeCode}  ·  ${match.awayCode}`;
+      const score = document.createElement("span");
+      score.className = "match-card-score";
+      score.textContent = match.status === "upcoming"
+        ? "Starts after the live match"
+        : match.status === "completed"
+          ? match.result || "Match complete"
+          : `${match.runs}/${match.wickets} · ${match.overs} ov`;
+      card.append(status, teams, score);
+      card.addEventListener("click", () => selectMatch(match.id));
+      rail.append(card);
+    }
+  }
+
+  function updateSelectedMatchScore() {
+    if (state.match?.status !== "live") return;
+    const score = $("#match-list .match-card[aria-pressed='true'] .match-card-score");
+    if (score) score.textContent = `${state.match.runs}/${state.match.wickets} · ${state.match.overs} ov`;
+  }
+
+  async function loadMatch(matchId) {
+    const { matches } = await api("/api/matches");
+    state.matches = matches;
+    const match = matches.find(item => item.id === matchId) ||
+      matches.find(item => item.status === "live") || matches[0];
+    if (!match) throw new Error("No demo matches are available");
+    const { balls } = await api(`/api/matches/${encodeURIComponent(match.id)}/balls?since=0`);
+    const roundChanged = state.matchId !== match.id || state.score.cycle !== match.cycle;
+    state.matchId = match.id;
+    state.match = match;
+    delete $("#predict-button").dataset.lockedKey;
+    $("#predict-button").dataset.locked = "false";
+    state.score = {
+      runs: match.runs, wickets: match.wickets, legalBalls: match.legalBalls,
+      runRate: match.runRate, innings: match.innings, cycle: match.cycle,
+      firstInningsRuns: match.firstInningsRuns, runsRequired: match.runsRequired,
+      ballsRemaining: match.ballsRemaining
+    };
+    if (roundChanged) clearRoundData();
+    state.balls = balls.filter(ball => ball.cycle === match.cycle);
+    state.feedExpanded = false;
+    state.lastSeq = Math.max(...balls.map(ball => ball.seq), 0);
+    localStorage.setItem("krikbuzz-seq", String(state.lastSeq));
+    updateScore();
+    renderMatchRail();
+    renderFeed();
+    if (match.status === "completed") {
+      loadSummary(match.id, match.cycle, "innings", 1);
+      loadSummary(match.id, match.cycle, "match");
+    } else if (match.innings > 1) {
+      loadSummary(match.id, match.cycle, "innings", 1);
+    }
+    await Promise.all([loadLeaderboard(), loadChat()]);
+    if (state.user) await loadMyPrediction().catch(error => {
+      if (state.token) showApiError(error);
+    });
+    updatePredictionAccess();
+    renderAdminPanel();
+    refreshSimulationStatus();
+  }
+
+  async function selectMatch(matchId, force = false) {
+    if (matchId === state.matchId && !force) return;
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    const previousSocket = state.socket;
+    state.socket = null;
+    if (previousSocket) previousSocket.close();
+    try {
+      await loadMatch(matchId);
+      connectSocket();
+    } catch (error) {
+      showApiError(error);
+    }
+  }
+
+  async function loadMyPrediction() {
+    const { predictions } = await api(`/api/matches/${encodeURIComponent(state.matchId)}/predictions/mine`);
+    const completed = Math.floor(state.score.legalBalls / 6);
+    const activeOver = completed + 1;
+    const hasStarted = state.balls.some(ball =>
+      ball.cycle === state.score.cycle && ball.innings === state.score.innings && ball.over === activeOver
+    );
+    const nextOver = activeOver + Number(hasStarted);
+    const mine = predictions.find(prediction => prediction.over === nextOver && !prediction.scored);
+    if (mine) {
+      $("#predict-button").dataset.lockedKey = `${state.score.cycle}-${state.score.innings}-${mine.over}`;
+      $("#prediction-message").textContent = `Your ${mine.bucket} call is locked in. Good luck!`;
+    }
+    updatePredictionOver();
+  }
+
+  async function loadLeaderboard() {
+    const matchId = state.matchId;
+    const { cycle, leaderboard } = await api(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`);
+    if (matchId !== state.matchId || cycle !== state.score.cycle) return;
+    const list = $("#leaderboard");
+    list.replaceChildren();
+    $("#leaderboard-empty").hidden = leaderboard.length > 0;
+    const topScore = Math.max(0, ...leaderboard.map(player => Number(player.points) || 0));
+    for (const [index, player] of leaderboard.slice(0, 5).entries()) {
+      const item = document.createElement("li");
+      item.className = `leaderboard-row leaderboard-row--${index + 1}`;
+      item.setAttribute("aria-label", `Rank ${index + 1}: ${player.name}, ${player.points} points`);
+      const rank = document.createElement("span");
+      rank.className = `rank ${["first", "second", "third"][index] || ""}`;
+      rank.textContent = String(index + 1).padStart(2, "0");
+      const avatar = document.createElement("span");
+      avatar.className = "fan-avatar";
+      avatar.textContent = initials(player.name);
+      const name = document.createElement("span");
+      name.className = "fan-name";
+      name.textContent = player.name;
+      const points = document.createElement("span");
+      points.className = "fan-points";
+      points.textContent = String(player.points);
+      points.setAttribute("aria-label", `${player.points} points`);
+      const unit = document.createElement("small");
+      unit.textContent = " pts";
+      points.append(unit);
+      const progress = document.createElement("span");
+      progress.className = "leaderboard-progress";
+      progress.setAttribute("aria-hidden", "true");
+      const fill = document.createElement("i");
+      const score = Math.max(0, Number(player.points) || 0);
+      fill.style.width = `${topScore ? Math.min(100, score / topScore * 100) : 0}%`;
+      progress.append(fill);
+      item.append(rank, avatar, name, points, progress);
+      list.append(item);
+    }
+  }
+
+  async function loadChat() {
+    const matchId = state.matchId;
+    const { cycle, messages } = await api(`/api/matches/${encodeURIComponent(matchId)}/chat`);
+    if (matchId !== state.matchId || cycle !== state.score.cycle) return;
+    state.chat = messages;
+    renderChat();
+  }
+
+  function clearRoundData() {
+    state.chat = [];
+    renderChat();
+    $("#leaderboard").replaceChildren();
+    $("#leaderboard-empty").hidden = false;
+    $("#match-summary-feed").replaceChildren();
+    $("#match-summaries").hidden = true;
+    state.summaryKeys.clear();
+  }
+
+  async function deleteChatMessage(messageId, button) {
+    button.disabled = true;
+    try {
+      await api(`/api/matches/${encodeURIComponent(state.matchId)}/chat/${encodeURIComponent(messageId)}`, {
+        method: "DELETE"
+      });
+      state.chat = state.chat.filter(message => String(message.id) !== String(messageId));
+      renderChat();
+    } catch (error) {
+      button.disabled = false;
+      showNotice(`Could not delete comment: ${error.message}`);
+    }
+  }
+
+  async function loadSummary(matchId, cycle, type, innings) {
+    const key = `${matchId}-${cycle}-${type}-${innings || ""}`;
+    if (state.summaryKeys.has(key)) return;
+    state.summaryKeys.add(key);
+
+    const section = $("#match-summaries");
+    const feed = $("#match-summary-feed");
+    for (const existing of feed.querySelectorAll(".match-summary-card")) {
+      if (existing.dataset.summaryKind !== type) continue;
+      state.summaryKeys.delete(existing.dataset.summaryKey);
+      existing.remove();
+    }
+    const card = document.createElement("article");
+    card.className = "match-summary-card";
+    card.dataset.summaryKey = key;
+    card.dataset.summaryKind = type;
+    const header = document.createElement("div");
+    header.className = "match-summary-header";
+    const title = document.createElement("h2");
+    title.textContent = "Preparing match summary…";
+    const badge = document.createElement("span");
+    badge.className = "match-summary-badge";
+    badge.textContent = "THREE KEY MOMENTS";
+    header.append(title, badge);
+    const points = document.createElement("ol");
+    points.className = "match-summary-points";
+    points.setAttribute("aria-live", "polite");
+    for (let index = 0; index < 3; index++) {
+      const point = document.createElement("li");
+      point.textContent = "Building a summary from the scorecard…";
+      points.append(point);
+    }
+    card.append(header, points);
+    feed.prepend(card);
+    section.hidden = false;
+
+    const query = new URLSearchParams({ cycle: String(cycle), type });
+    if (innings) query.set("innings", String(innings));
+    try {
+      const summary = await api(
+        `/api/matches/${encodeURIComponent(matchId)}/summary?${query.toString()}`
+      );
+      title.textContent = summary.title;
+      badge.textContent = summary.source === "gemini" ? "AI SUMMARY" : "SCORECARD SUMMARY";
+      points.replaceChildren(...summary.points.map(text => {
+        const point = document.createElement("li");
+        point.textContent = text;
+        return point;
+      }));
+    } catch (error) {
+      points.replaceChildren();
+      const point = document.createElement("li");
+      point.textContent = `Summary unavailable: ${error.message}`;
+      points.append(point);
+    }
+
+  }
+
+  function initials(name) {
+    return name.trim().split(/\s+/).slice(0, 2).map(part => part[0]).join("").toUpperCase();
+  }
+
+  function renderChat() {
+    const container = $("#chat-messages");
+    const atBottom = container.scrollHeight - container.scrollTop - container.clientHeight < 24;
+    container.replaceChildren();
+    if (state.chat.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "chat-empty";
+      const icon = document.createElement("span");
+      icon.className = "chat-empty-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.textContent = "◉";
+      const title = document.createElement("strong");
+      title.textContent = "The stand is yours";
+      const detail = document.createElement("span");
+      detail.textContent = "Drop the first cheer for your team.";
+      empty.append(icon, title, detail);
+      container.append(empty);
+      return;
+    }
+    for (const message of state.chat.slice(-30)) {
+      const item = document.createElement("article");
+      item.className = `chat-message${state.user && String(message.userId) === String(state.user.id) ? " chat-message-own" : ""}`;
+      const avatar = document.createElement("span");
+      avatar.className = "chat-avatar";
+      avatar.textContent = initials(message.name);
+      let avatarHue = 0;
+      for (const character of message.name) avatarHue = (avatarHue * 31 + character.charCodeAt(0)) % 360;
+      avatar.style.setProperty("--avatar-hue", avatarHue);
+      const content = document.createElement("div");
+      content.className = "chat-content";
+      const heading = document.createElement("div");
+      heading.className = "chat-name";
+      const name = document.createElement("span");
+      name.textContent = message.name;
+      const time = document.createElement("time");
+      time.className = "chat-time";
+      const stamp = new Date(message.createdAt);
+      time.textContent = Number.isNaN(stamp.valueOf()) ? "" : stamp.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+      heading.append(name, time);
+      if (state.user?.role === "admin") {
+        const remove = document.createElement("button");
+        remove.className = "chat-delete";
+        remove.type = "button";
+        remove.setAttribute("aria-label", `Delete comment by ${message.name}`);
+        remove.title = "Delete comment";
+        remove.textContent = "×";
+        remove.addEventListener("click", () => deleteChatMessage(message.id, remove));
+        heading.append(remove);
+      }
+      const text = document.createElement("p");
+      text.className = "chat-text";
+      text.textContent = message.text;
+      content.append(heading, text);
+      item.append(avatar, content);
+      container.append(item);
+    }
+    if (atBottom) container.scrollTop = container.scrollHeight;
+  }
+
+  function updatePredictionOver() {
+    if (state.match?.status !== "live") {
+      $("#prediction-over").textContent = "MATCH NOT LIVE";
+      $("#predict-button").dataset.locked = "false";
+      $("#predict-button").disabled = true;
+      $("#prediction-options").querySelectorAll("input").forEach(input => { input.disabled = true; });
+      $("#predict-button").textContent = "Predictions unavailable";
+      return;
+    }
+    const completed = Math.floor(state.score.legalBalls / 6);
+    const activeOver = completed + 1;
+    const hasStarted = state.balls.some(ball =>
+      ball.cycle === state.score.cycle && ball.innings === state.score.innings && ball.over === activeOver
+    );
+    const nextOver = activeOver + Number(hasStarted);
+    $("#prediction-over").textContent = `OVER ${nextOver}`;
+    const key = `${state.score.cycle}-${state.score.innings}-${nextOver}`;
+    const locked = Boolean($("#predict-button").dataset.lockedKey === key);
+    $("#predict-button").dataset.locked = String(locked);
+    $("#predict-button").textContent = locked ? "Prediction locked ✓" : "Lock my prediction ↗";
+    $("#prediction-options").querySelectorAll("input").forEach(input => { input.disabled = locked || !state.user; });
+    $("#predict-button").disabled = locked || !state.user;
+    if (locked) $("#prediction-message").textContent = "Your call is locked in. Good luck!";
+    else if (state.user) $("#prediction-message").textContent = "Get 10 points for an exact call, 3 for a nearby one.";
+  }
+
+  function connectSocket() {
+    if (state.socket && state.socket.readyState < WebSocket.CLOSING) return;
+    const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const socket = new WebSocket(`${protocol}//${location.host}/ws?matchId=${encodeURIComponent(state.matchId)}&since=${state.lastSeq}`);
+    state.socket = socket;
+    socket.addEventListener("open", () => {
+      state.reconnectAttempt = 0;
+      state.reconnectDelay = 800;
+      setConnection("connected", "Live");
+    });
+    socket.addEventListener("message", event => {
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      if (message.type === "ball") applyBall(message);
+      else if (message.type === "commentary") {
+        const ball = state.balls.find(item => item.seq === message.seq);
+        if (ball) {
+          ball.commentary = message.text;
+          renderFeed();
+        }
+      } else if (message.type === "chat") {
+        if (message.message?.cycle !== state.score.cycle) return;
+        state.chat.push(message.message);
+        if (state.chat.length > 100) state.chat.shift();
+        renderChat();
+      } else if (message.type === "chat-delete") {
+        if (message.cycle !== state.score.cycle) return;
+        state.chat = state.chat.filter(item => String(item.id) !== String(message.messageId));
+        renderChat();
+      } else if (message.type === "leaderboard") {
+        loadLeaderboard().catch(showApiError);
+        showNotice(`Over ${message.over} prediction scored — ${message.runs} runs (${message.actual})`, true);
+      } else if (message.type === "innings") {
+        loadSummary(state.matchId, message.cycle, "innings", 1);
+        loadMatch(state.matchId).catch(showApiError);
+      } else if (message.type === "match-transition") {
+        if (Number.isSafeInteger(message.completedCycle)) {
+          loadSummary(message.completedMatchId, message.completedCycle, "innings", 1);
+          loadSummary(message.completedMatchId, message.completedCycle, "match");
+        }
+        state.matches = [];
+        if (message.matchId) selectMatch(message.matchId, true);
+        else if (state.matchId === message.completedMatchId) loadMatch(message.completedMatchId).catch(showApiError);
+        else loadMatch(state.matchId).catch(showApiError);
+      } else if (message.type === "match-reset") {
+        if (message.matchId === state.matchId) loadMatch(state.matchId).catch(showApiError);
+      } else if (message.type === "simulation-status") {
+        if (state.adminVerified && state.user?.role === "admin") {
+          state.simulation = { running: message.running, intervalMs: message.intervalMs };
+          renderAdminPanel();
+        }
+      }
+    });
+    socket.addEventListener("close", () => {
+      if (state.socket !== socket) return;
+      setConnection("disconnected", "Reconnecting");
+      scheduleReconnect();
+    });
+    socket.addEventListener("error", () => {
+      setConnection("disconnected", "Connection issue");
+      socket.close();
+    });
+  }
+
+  function scheduleReconnect() {
+    if (state.reconnectTimer) return;
+    const jitter = Math.random() * 350;
+    const delay = Math.min(15000, state.reconnectDelay) + jitter;
+    state.reconnectAttempt++;
+    state.reconnectDelay = Math.min(15000, state.reconnectDelay * 1.8);
+    state.reconnectTimer = setTimeout(() => {
+      state.reconnectTimer = null;
+      connectSocket();
+    }, delay);
+  }
+
+  function showApiError(error) {
+    showNotice(error.message || "Something went wrong. Please try again.");
+  }
+
+  function openAuth(mode = "login") {
+    state.authMode = mode;
+    updateAuthDialog();
+    $("#auth-dialog").showModal();
+  }
+
+  function updateAuthDialog() {
+    const signup = state.authMode === "signup";
+    $("#auth-title").textContent = signup ? "Create your account" : "Sign in to Krikbuzz";
+    $("#auth-description").textContent = signup
+      ? "Join the conversation and make your call for the next over."
+      : "Welcome back. Your place in the stand is waiting.";
+    $("#name-field").hidden = !signup;
+    $("#auth-name").required = signup;
+    $("#auth-password").autocomplete = signup ? "new-password" : "current-password";
+    $("#auth-submit").textContent = signup ? "Create account" : "Sign in";
+    $("#auth-switch-copy").textContent = signup ? "Already in the stand?" : "New to the stand?";
+    $("#auth-switch").textContent = signup ? "Sign in" : "Create an account";
+    $("#auth-error").textContent = "";
+  }
+
+  const navToggle = $("#nav-toggle");
+  const mainNav = $("#main-nav");
+  function closeNavigation(restoreFocus = false) {
+    if (mainNav.hidden) return;
+    mainNav.hidden = true;
+    navToggle.setAttribute("aria-expanded", "false");
+    navToggle.setAttribute("aria-label", "Open navigation menu");
+    if (restoreFocus) navToggle.focus();
+  }
+
+  navToggle.addEventListener("click", () => {
+    const expanded = navToggle.getAttribute("aria-expanded") === "true";
+    mainNav.hidden = expanded;
+    navToggle.setAttribute("aria-expanded", String(!expanded));
+    navToggle.setAttribute("aria-label", expanded ? "Open navigation menu" : "Close navigation menu");
+  });
+  mainNav.addEventListener("click", event => {
+    if (event.target.closest("a")) closeNavigation();
+  });
+  document.addEventListener("click", event => {
+    if (!mainNav.hidden && !mainNav.contains(event.target) && !navToggle.contains(event.target)) {
+      closeNavigation();
+    }
+  });
+  document.addEventListener("keydown", event => {
+    if (event.key === "Escape") closeNavigation(true);
+  });
+
+  $("#auth-button").addEventListener("click", () => openAuth());
+  $("#story-previous").addEventListener("click", () => {
+    $("#story-feed").scrollBy({ left: -$("#story-feed").clientWidth * 0.8, behavior: "smooth" });
+  });
+  $("#story-next").addEventListener("click", () => {
+    $("#story-feed").scrollBy({ left: $("#story-feed").clientWidth * 0.8, behavior: "smooth" });
+  });
+  $("#feed-toggle").addEventListener("click", () => {
+    state.feedExpanded = !state.feedExpanded;
+    renderFeed();
+  });
+  $("#signout-button").addEventListener("click", () => {
+    clearSession();
+    showNotice("You have signed out.", true);
+  });
+  $("#scorecard-open").addEventListener("click", () => {
+    state.scorecardInnings = state.score.innings === 2 ? 2 : 1;
+    renderScorecard();
+    $("#scorecard-dialog").showModal();
+  });
+  $("#scorecard-close").addEventListener("click", () => $("#scorecard-dialog").close());
+  $("#scorecard-dialog").addEventListener("click", event => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  document.querySelectorAll("[data-scorecard-innings]").forEach(tab => {
+    tab.addEventListener("click", () => {
+      if (tab.disabled) return;
+      state.scorecardInnings = Number(tab.dataset.scorecardInnings);
+      renderScorecard();
+    });
+    tab.addEventListener("keydown", event => {
+      if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+      const nextTab = document.querySelector(
+        `[data-scorecard-innings="${Number(tab.dataset.scorecardInnings) === 1 ? 2 : 1}"]`
+      );
+      if (nextTab.disabled) return;
+      event.preventDefault();
+      nextTab.focus();
+      nextTab.click();
+    });
+  });
+  $("#admin-simulation-start").addEventListener("click", () => controlSimulation("start"));
+  $("#admin-simulation-pause").addEventListener("click", () => controlSimulation("pause"));
+  $("#admin-simulation-next").addEventListener("click", () => generateAdminDelivery());
+  $("#admin-simulation-restart").addEventListener("click", restartAdminMatch);
+  $("#admin-simulation-interval").addEventListener("change", event => {
+    controlSimulation("interval", Number(event.currentTarget.value));
+  });
+  document.querySelectorAll("[data-delivery-runs]").forEach(button => {
+    button.addEventListener("click", () => {
+      const value = button.dataset.deliveryRuns;
+      generateAdminDelivery(value === "W" ? "W" : Number(value));
+    });
+  });
+  $("#auth-switch").addEventListener("click", () => {
+    state.authMode = state.authMode === "login" ? "signup" : "login";
+    updateAuthDialog();
+  });
+  $("#auth-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const signup = state.authMode === "signup";
+    const payload = {
+      email: $("#auth-email").value.trim(),
+      password: $("#auth-password").value
+    };
+    if (signup) payload.name = $("#auth-name").value.trim();
+    try {
+      const result = await api(signup ? "/api/auth/signup" : "/api/auth/login", {
+        method: "POST",
+        body: JSON.stringify(payload)
+      });
+      setSession(result.user, result.token);
+      $("#auth-dialog").close();
+      showNotice(`Welcome${result.user.name ? `, ${result.user.name}` : ""}! You're in the stand.`, true);
+      loadMyPrediction().catch(showApiError);
+    } catch (error) {
+      $("#auth-error").textContent = error.message;
+    }
+  });
+
+  $("#predict-button").addEventListener("click", async () => {
+    if (!state.user) return openAuth();
+    const bucket = document.querySelector('input[name="bucket"]:checked')?.value;
+    const over = Number($("#prediction-over").textContent.replace(/\D/g, ""));
+    try {
+      await api(`/api/matches/${encodeURIComponent(state.matchId)}/predictions`, {
+        method: "POST",
+        body: JSON.stringify({ innings: state.score.innings, over, bucket })
+      });
+      $("#predict-button").dataset.lockedKey = `${state.score.cycle}-${state.score.innings}-${over}`;
+      updatePredictionOver();
+    } catch (error) {
+      $("#prediction-message").textContent = error.message;
+      if (error.message.includes("not currently open")) updatePredictionOver();
+    }
+  });
+
+  $("#chat-input").disabled = true;
+  $("#chat-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!state.user) return openAuth();
+    const input = $("#chat-input");
+    const text = input.value.trim();
+    if (!text) return;
+    const button = $("#chat-form button");
+    button.disabled = true;
+    try {
+      const { message } = await api(`/api/matches/${encodeURIComponent(state.matchId)}/chat`, {
+        method: "POST",
+        body: JSON.stringify({ text })
+      });
+      if (!state.chat.some(item => item.id === message.id)) {
+        state.chat.push(message);
+        renderChat();
+      }
+      input.value = "";
+    } catch (error) {
+      showNotice(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  });
+
+  $("#ask-form").addEventListener("submit", async event => {
+    event.preventDefault();
+    const input = $("#question");
+    const question = input.value.trim();
+    if (!question) return;
+    const answer = $("#ask-answer");
+    answer.hidden = false;
+    answer.classList.add("loading");
+    answer.textContent = "Reading the scorecard and ball log…";
+    try {
+      const result = await api(`/api/matches/${encodeURIComponent(state.matchId)}/ask`, {
+        method: "POST",
+        body: JSON.stringify({ question })
+      });
+      answer.textContent = result.answer;
+      answer.classList.remove("loading");
+    } catch (error) {
+      answer.textContent = error.message;
+      answer.classList.remove("loading");
+    }
+  });
+
+  document.querySelectorAll("[data-question]").forEach(button => {
+    button.addEventListener("click", () => {
+      $("#question").value = button.dataset.question;
+      $("#ask-form").requestSubmit();
+    });
+  });
+
+  $("#voice-button").addEventListener("click", () => {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) return showNotice("Voice input is not supported in this browser.");
+    const recognition = new Recognition();
+    recognition.lang = "en-IN";
+    recognition.interimResults = false;
+    recognition.onresult = event => {
+      $("#question").value = event.results[0][0].transcript;
+      $("#ask-form").requestSubmit();
+    };
+    recognition.onerror = () => showNotice("Voice input could not be captured. Try typing your question.");
+    recognition.start();
+  });
+
+  async function start() {
+    try {
+      const savedUser = JSON.parse(localStorage.getItem("krikbuzz-user") || "null");
+      if (state.token && savedUser) setSession(savedUser, state.token);
+      else clearSession();
+      await loadMatch();
+      connectSocket();
+    } catch (error) {
+      const cachedScore = localStorage.getItem("krikbuzz-score");
+      if (cachedScore) {
+        try {
+          state.score = JSON.parse(cachedScore);
+          updateScore();
+        } catch { /* Ignore an invalid offline cache. */ }
+      }
+      setConnection("disconnected", "Offline");
+      showNotice(`Couldn't load live data: ${error.message}`);
+      scheduleReconnect();
+    }
+  }
+
+  if ("serviceWorker" in navigator) {
+    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js").catch(error => {
+      console.warn("Offline support could not be registered:", error);
+    });
+    if (document.readyState === "complete") registerServiceWorker();
+    else window.addEventListener("load", registerServiceWorker, { once: true });
+  }
+  start();
+})();

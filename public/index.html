@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080a10">
+  <meta name="description" content="Follow live cricket fixtures, ball-by-ball updates, match stories and fan predictions on Krikbuzz.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/mona-sans@5.3.0/wdth.css">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css?v=53">
+  <title>Krikbuzz Live · Match Centre</title>
+</head>
+<body>
+  <header id="top" class="topbar">
+    <a class="brand" href="/" aria-label="Krikbuzz Live home">
+      <span class="brand-mark" aria-hidden="true">K</span>
+      <span>krik<span class="brand-light">buzz</span><small>LIVE MATCH CENTRE</small></span>
+    </a>
+    <div class="top-actions">
+      <span id="connection" class="connection"><i></i><span>Connecting</span></span>
+      <button id="auth-button" class="button button-outline" type="button">Sign in</button>
+      <span id="user-name" class="user-name" hidden></span>
+      <button id="signout-button" class="button button-outline" type="button" hidden>Sign out</button>
+      <button id="nav-toggle" class="menu-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="main-nav">
+        <span class="menu-icon" aria-hidden="true"><i></i><i></i><i></i></span>
+      </button>
+    </div>
+    <nav id="main-nav" class="main-nav" aria-label="Main navigation" hidden>
+      <a href="#cricket-experience">The experience</a>
+      <a href="#matches-title">Matches</a>
+      <a href="#live-match">Live scores</a>
+      <a href="#score-story">Match story</a>
+      <a href="#ball-feed">Commentary</a>
+      <a href="#fan-stand">Fan stand</a>
+    </nav>
+  </header>
+
+  <main class="page-shell">
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <section id="cricket-experience" class="cricket-experience" aria-label="Scroll through the cricket film">
+      <div class="experience-sticky">
+        <video id="cinematic-video" class="cinematic-video" muted playsinline preload="auto" aria-hidden="true">
+          <source src="/videos/cricket-intro.mp4" type="video/mp4">
+        </video>
+        <audio id="cinematic-score" preload="auto">
+          <source src="/videos/cricket-intro-audio.mp3" type="audio/mpeg">
+        </audio>
+        <canvas id="glass-scene" aria-hidden="true"></canvas>
+        <div class="impact-flash" aria-hidden="true"></div>
+        <div id="cinematic-loader" class="cinematic-loader" role="status" aria-live="polite">
+          <span class="loader-mark" aria-hidden="true"></span>
+          <span>PREPARING THE MOMENT</span>
+        </div>
+        <div class="cinematic-wordmark" aria-hidden="true"><span>K</span> KRIKBUZZ <i>LIVE</i></div>
+        <div class="cinematic-beat" aria-hidden="true">
+          <span id="cinematic-beat-label"></span>
+          <strong id="cinematic-beat-title"></strong>
+        </div>
+        <div class="cinematic-title" aria-hidden="true">
+          <span class="cinematic-title-word">KRIKBUZZ</span>
+        </div>
+        <div class="cinematic-scroll-cue" aria-hidden="true"><span>SCROLL TO ENTER</span><i></i></div>
+        <div class="intro-controls" role="group" aria-label="Intro controls">
+          <button id="intro-sound" class="intro-sound" type="button" aria-pressed="false">SOUND OFF</button>
+          <button id="skip-intro" class="skip-intro" type="button">Skip intro <span aria-hidden="true">↗</span></button>
+        </div>
+        <div id="cinematic-fallback" class="cinematic-fallback" aria-hidden="true"></div>
+      </div>
+    </section>
+
+    <section class="sr-only" aria-label="Match details">
+      <div>
+        <h2 id="match-title">India <span class="versus">vs</span> Australia</h2>
+        <p id="match-meta" class="match-meta">Demo match <span class="meta-dot"></span> T20</p>
+      </div>
+      <div class="match-badge"><span aria-hidden="true">🏏</span><span id="match-badge-label">Match 01 · 1st innings</span></div>
+    </section>
+
+    <nav class="match-tabs" aria-label="Match sections">
+      <a href="#live-match" aria-current="page">Live</a>
+      <button id="scorecard-open" type="button" aria-haspopup="dialog">Scorecard</button>
+    </nav>
+
+    <section id="live-match" class="match-dashboard" aria-labelledby="match-title">
+      <div class="score-column">
+        <section class="score-card" aria-label="Live scoreboard">
+          <div class="score-topline">
+            <span><i class="pulse-dot"></i> <span id="batting-label">LIVE</span></span>
+            <span id="cycle-label">India vs Australia · T20</span>
+          </div>
+          <div class="score-main">
+            <div class="team-block">
+              <div class="team-identity">
+                <span id="batting-initial" class="team-initial team-initial-batting" aria-label="India team">I</span>
+                <div><h2 id="batting-code">IND</h2><span id="batting-name">India</span><span id="batting-context" class="batting-context">Batting · first innings</span></div>
+              </div>
+              <div class="team-score"><strong id="score">0<span>/</span>0</strong><span id="overs">0.0 overs</span></div>
+            </div>
+            <div class="score-divider" aria-hidden="true"><span>VS</span></div>
+            <div class="team-block team-away">
+              <div class="team-identity">
+                <span id="opponent-initial" class="team-initial team-initial-opponent" aria-label="Australia team">A</span>
+                <div><h2 id="opponent-code">AUS</h2><span id="opponent-name">Australia</span></div>
+              </div>
+              <div class="team-score"><strong id="opponent-score" class="yet-to-bat">Yet to bat</strong><span id="opponent-overs">1st innings</span></div>
+            </div>
+          </div>
+          <div id="chase-stat" class="score-chase" hidden><strong id="runs-required">—</strong></div>
+          <div class="score-over">
+            <div class="last-over"><span>THIS OVER</span><div id="over-balls" class="over-balls"></div></div>
+          </div>
+          <ol id="score-recent-feed" class="score-recent-feed" aria-label="Recent deliveries"></ol>
+          <details class="score-card-details">
+            <summary><span>Match stats</span><span aria-hidden="true">⌄</span></summary>
+            <div class="score-stats">
+              <div><span>CRR</span><strong id="run-rate">0.00</strong></div>
+              <div><span>WICKETS</span><strong id="wickets-stat">0 / 10</strong></div>
+              <div><span>LEGAL BALLS</span><strong id="legal-balls">0</strong></div>
+              <div class="score-note"><span class="score-note-icon">✦</span><span id="score-note-text">Every ball, as it happens</span></div>
+            </div>
+          </details>
+        </section>
+
+        <section class="player-strip" aria-label="Batting highlights">
+          <div class="player-strip-heading">
+            <span>AT THE CREASE</span>
+            <span class="player-strip-live"><i aria-hidden="true"></i> LIVE BATTING</span>
+          </div>
+          <article class="player-card">
+            <span id="batter-one-avatar" class="player-avatar avatar-blue">VK</span>
+            <div><span id="batter-one-name" class="player-name">Virat Kohli</span><span class="player-role">BATTER</span></div>
+            <strong id="batter-one-runs">0 <small>(0)</small></strong>
+            <span id="striker-mark" class="strike-indicator" hidden>ON STRIKE</span>
+          </article>
+          <article class="player-card">
+            <span id="batter-two-avatar" class="player-avatar avatar-orange">SG</span>
+            <div><span id="batter-two-name" class="player-name">Shubman Gill</span><span class="player-role">BATTER</span></div>
+            <strong id="batter-two-runs">0 <small>(0)</small></strong>
+          </article>
+        </section>
+      </div>
+
+      <section class="match-rail-section" aria-labelledby="matches-title">
+        <div class="match-rail-heading">
+          <div><h2 id="matches-title">Matches</h2></div>
+          <span class="demo-label">DEMO FIXTURES</span>
+        </div>
+        <div id="match-list" class="match-rail" aria-label="Available matches"></div>
+      </section>
+    </section>
+
+    <section id="admin-simulator" class="admin-simulator" aria-labelledby="admin-simulator-title" hidden>
+      <div class="admin-simulator-header">
+        <div>
+          <span class="admin-kicker">CONTROL ROOM · ADMIN ONLY</span>
+          <h2 id="admin-simulator-title">Match simulation</h2>
+          <p>Match ID: <code id="admin-match-id">demo</code><span aria-hidden="true"> · </span><span id="admin-match-title">India vs Australia</span></p>
+        </div>
+        <span id="admin-simulation-status" class="admin-simulation-status" data-state="paused">
+          <i aria-hidden="true"></i><span>Paused</span>
+        </span>
+      </div>
+
+      <div class="admin-simulator-actions">
+        <button id="admin-simulation-start" class="admin-action-button" type="button">
+          <span aria-hidden="true">▶</span> Start simulation
+        </button>
+        <button id="admin-simulation-pause" class="admin-action-button" type="button">
+          <span aria-hidden="true">Ⅱ</span> Pause simulation
+        </button>
+        <button id="admin-simulation-next" class="admin-action-button" type="button">
+          <span aria-hidden="true">↦</span> Generate next ball
+        </button>
+        <button id="admin-simulation-restart" class="admin-action-button admin-action-danger" type="button">
+          <span aria-hidden="true">⟳</span> Restart match
+        </button>
+      </div>
+
+      <div class="admin-simulator-tools">
+        <div class="admin-delivery-tool">
+          <label>Manually generate a delivery</label>
+          <div class="admin-delivery-options" aria-label="Manual delivery runs">
+            <button type="button" data-delivery-runs="0" aria-label="Generate zero runs">0</button>
+            <button type="button" data-delivery-runs="1" aria-label="Generate one run">1</button>
+            <button type="button" data-delivery-runs="2" aria-label="Generate two runs">2</button>
+            <button type="button" data-delivery-runs="3" aria-label="Generate three runs">3</button>
+            <button type="button" data-delivery-runs="4" aria-label="Generate four runs">4</button>
+            <button type="button" data-delivery-runs="6" aria-label="Generate six runs">6</button>
+            <button type="button" data-delivery-runs="W" aria-label="Generate a wicket">W</button>
+          </div>
+        </div>
+        <label class="admin-interval-tool" for="admin-simulation-interval">
+          <span>Simulation interval</span>
+          <select id="admin-simulation-interval">
+            <option value="1000">1 second per delivery</option>
+            <option value="1500">1.5 seconds per delivery</option>
+            <option value="2000">2 seconds per delivery</option>
+            <option value="2500">2.5 seconds per delivery</option>
+            <option value="3000">3 seconds per delivery</option>
+          </select>
+        </label>
+      </div>
+      <p id="admin-simulation-feedback" class="admin-simulation-feedback" role="status" aria-live="polite"></p>
+    </section>
+
+    <section id="score-story" class="story-section" aria-labelledby="story-title">
+      <div class="story-heading">
+        <div>
+          <h2 id="story-title">The score story</h2>
+          <p>Scroll through the latest deliveries and what happened.</p>
+        </div>
+        <div class="story-controls" aria-label="Story navigation">
+          <button id="story-previous" type="button" aria-label="Scroll to earlier moments">←</button>
+          <button id="story-next" type="button" aria-label="Scroll to later moments">→</button>
+        </div>
+      </div>
+      <div id="story-feed" class="story-feed" aria-label="Recent match moments"></div>
+      <p id="story-empty" class="story-empty" hidden>Recent match moments will appear here as the game unfolds.</p>
+    </section>
+
+    <section id="match-summaries" class="match-summaries" aria-label="Innings and match summaries" hidden>
+      <div id="match-summary-feed" class="match-summary-feed"></div>
+    </section>
+
+    <div class="content-grid">
+      <div class="primary-column">
+        <section class="panel commentary-panel">
+          <div class="section-title">
+            <div><span class="section-icon icon-commentary">✳</span><div><h2>Ball-by-ball</h2><p>Live commentary</p></div></div>
+            <span id="feed-state" class="feed-state">Waiting for first ball</span>
+          </div>
+          <ol id="ball-feed" class="ball-feed" aria-label="Ball-by-ball commentary" aria-live="polite"></ol>
+          <button id="feed-toggle" class="feed-toggle" type="button" aria-controls="ball-feed" aria-expanded="false" hidden>Show all deliveries ↓</button>
+          <div id="feed-empty" class="empty-state"><span class="empty-cricket">🏏</span><p>The match is about to begin.</p><span>First delivery coming up shortly</span></div>
+        </section>
+
+        <section class="panel prediction-panel">
+          <div class="section-title">
+            <div><span class="section-icon icon-prediction">◎</span><div><h2>Call the over</h2><p>Predict the runs before the first ball</p></div></div>
+            <span id="prediction-over" class="over-tag">OVER 1</span>
+          </div>
+          <div class="prediction-content">
+            <div class="prediction-context">
+              <div>
+                <span class="prediction-eyebrow">YOUR NEXT-OVER CALL</span>
+                <p>How many runs will your side add?</p>
+              </div>
+              <div class="prediction-prize" aria-label="Earn 10 points for an exact prediction">
+                <span aria-hidden="true">✦</span>
+                <div><strong>10</strong><small>PTS · EXACT</small></div>
+              </div>
+            </div>
+            <fieldset id="prediction-options" class="bucket-options">
+              <legend class="sr-only">Choose your predicted run range</legend>
+              <label class="bucket-option">
+                <input type="radio" name="bucket" value="0-5">
+                <span>
+                  <span class="bucket-option-top"><b>0–5</b><i aria-hidden="true">✓</i></span>
+                  <small>Quiet over</small>
+                  <span class="bucket-meter bucket-meter-low" aria-hidden="true"><i></i><i></i><i></i></span>
+                </span>
+              </label>
+              <label class="bucket-option">
+                <input type="radio" name="bucket" value="6-10" checked>
+                <span>
+                  <span class="bucket-option-top"><b>6–10</b><i aria-hidden="true">✓</i></span>
+                  <small>Steady runs</small>
+                  <span class="bucket-meter bucket-meter-mid" aria-hidden="true"><i></i><i></i><i></i></span>
+                </span>
+              </label>
+              <label class="bucket-option">
+                <input type="radio" name="bucket" value="11+">
+                <span>
+                  <span class="bucket-option-top"><b>11+</b><i aria-hidden="true">✓</i></span>
+                  <small>Big over</small>
+                  <span class="bucket-meter bucket-meter-high" aria-hidden="true"><i></i><i></i><i></i></span>
+                </span>
+              </label>
+            </fieldset>
+            <div class="prediction-points" aria-label="Prediction scoring">
+              <span><i aria-hidden="true">✦</i> Exact <b>+10</b></span>
+              <span><i aria-hidden="true">≈</i> Nearby <b>+3</b></span>
+            </div>
+            <button id="predict-button" class="button button-primary" type="button">Lock my prediction</button>
+            <p id="prediction-message" class="helper-text" aria-live="polite">Get 10 points for an exact call, 3 for a nearby one.</p>
+          </div>
+        </section>
+
+        <section class="panel ask-panel">
+          <div class="section-title">
+            <div><span class="section-icon icon-ask">✧</span><div><h2>Ask the match</h2><p>Ask about players, stats, innings, or any delivery</p></div></div>
+            <span class="ask-data-pill"><i></i> MATCH DATA</span>
+          </div>
+          <form id="ask-form" class="ask-form">
+            <label class="sr-only" for="question">Ask anything about this match</label>
+            <div class="ask-input-wrap">
+              <span aria-hidden="true">✦</span>
+              <input id="question" type="text" maxlength="300" placeholder="Ask anything about this match..." autocomplete="off">
+            </div>
+            <button class="button button-primary" type="submit">Ask <span aria-hidden="true">→</span></button>
+            <button id="voice-button" class="voice-button" type="button" aria-label="Ask by voice" title="Ask by voice"><img class="voice-mic-icon" src="/images/mic-svgrepo-com.svg" alt="" aria-hidden="true"></button>
+          </form>
+          <div id="ask-answer" class="ask-answer" role="status" aria-live="polite" hidden></div>
+          <div class="suggested-questions"><span>QUICK ASKS</span><button type="button" data-question="Who is the top scorer?">Top scorer</button><button type="button" data-question="Who is the top bowler?">Top bowler</button><button type="button" data-question="What is the current run rate?">Run rate</button><button type="button" data-question="How many wickets have fallen?">Wickets</button></div>
+        </section>
+      </div>
+
+      <aside class="side-column">
+        <section class="panel leaderboard-panel">
+          <div class="section-title">
+            <div><span class="section-icon icon-leaderboard">♛</span><div><h2>Fan leaderboard</h2><p>Top scorers · this match</p></div></div>
+            <span class="leaderboard-live"><i aria-hidden="true"></i> LIVE RANKS</span>
+          </div>
+          <ol id="leaderboard" class="leaderboard-list" aria-label="Top fans ranked by points"></ol>
+          <div id="leaderboard-empty" class="small-empty">
+            <span class="leaderboard-empty-icon" aria-hidden="true">♛</span>
+            <strong>The board is wide open</strong>
+            <span>Make a call and claim the top spot.</span>
+          </div>
+          <div class="leaderboard-foot">
+            <div class="leaderboard-foot-title"><span aria-hidden="true">✦</span> HOW TO SCORE</div>
+            <div class="leaderboard-rules">
+              <span>Exact prediction <b>+10 pts</b></span>
+              <span>Nearby prediction <b>+3 pts</b></span>
+            </div>
+          </div>
+        </section>
+
+        <section id="fan-stand" class="panel chat-panel">
+          <div class="section-title">
+            <div><span class="section-icon icon-chat">◉</span><div><h2>Fan stand</h2><p>Share the moment</p></div></div>
+            <span class="online-label"><i></i> LIVE</span>
+          </div>
+          <div id="chat-messages" class="chat-messages" role="log" aria-label="Fan chat" aria-live="polite" aria-relevant="additions text"></div>
+          <form id="chat-form" class="chat-form">
+            <label class="sr-only" for="chat-input">Write a fan message</label>
+            <input id="chat-input" type="text" maxlength="280" placeholder="Say something nice…" autocomplete="off">
+            <button class="send-button" type="submit" aria-label="Send message" title="Send message">➤</button>
+          </form>
+          <p class="chat-footnote"><span aria-hidden="true">✦</span> Keep it kind · 5 messages per 10 seconds</p>
+        </section>
+        <div class="match-fact"><span>✦</span><p><b>Did you know?</b><br>Predictions lock as soon as the over begins.</p></div>
+      </aside>
+    </div>
+    <footer class="footer"><span>© 2026 Krikbuzz Live</span><span>Built for every ball, every fan.</span><a href="/README.md" hidden>About this demo</a></footer>
+  </main>
+
+  <dialog id="auth-dialog" class="auth-dialog">
+    <form method="dialog" class="dialog-close-form"><button class="dialog-close" aria-label="Close sign-in dialog">×</button></form>
+    <div class="auth-brand"><span class="brand-mark">K</span><span>Welcome to the stand</span></div>
+    <h2 id="auth-title">Sign in to Krikbuzz</h2>
+    <p id="auth-description">Join the conversation and make your call for the next over.</p>
+    <form id="auth-form" class="auth-form">
+      <label id="name-field" hidden>Your name<input id="auth-name" name="name" maxlength="40" autocomplete="name"></label>
+      <label>Email address<input id="auth-email" name="email" type="email" required autocomplete="email" placeholder="you@example.com"></label>
+      <label>Password<input id="auth-password" name="password" type="password" required minlength="8" autocomplete="current-password" placeholder="At least 8 characters"></label>
+      <p id="auth-error" class="form-error" role="alert"></p>
+      <button id="auth-submit" class="button button-primary auth-submit" type="submit">Sign in</button>
+    </form>
+    <p class="auth-switch"><span id="auth-switch-copy">New to the stand?</span> <button id="auth-switch" type="button">Create an account</button></p>
+  </dialog>
+  <dialog id="scorecard-dialog" class="scorecard-dialog" aria-labelledby="scorecard-title">
+    <header class="scorecard-dialog-header">
+      <div>
+        <span class="scorecard-kicker">KRIKBUZZ <i aria-hidden="true">/</i> MATCH CENTRE</span>
+        <h2 id="scorecard-title">Full scorecard</h2>
+        <p id="scorecard-match-title">India vs Australia</p>
+      </div>
+      <button id="scorecard-close" class="scorecard-close" type="button" aria-label="Close scorecard">×</button>
+    </header>
+    <div class="scorecard-summary" aria-label="Selected innings summary">
+      <div><span>INNINGS SCORE</span><strong id="scorecard-total">0/0</strong></div>
+      <div><span>OVERS</span><strong id="scorecard-overs">0.0</strong></div>
+      <div><span>RUN RATE</span><strong id="scorecard-rate">0.00</strong></div>
+    </div>
+    <div class="scorecard-tabs" role="tablist" aria-label="Choose innings">
+      <button id="scorecard-tab-1" type="button" role="tab" aria-selected="true" aria-controls="scorecard-pane" data-scorecard-innings="1">1st innings</button>
+      <button id="scorecard-tab-2" type="button" role="tab" aria-selected="false" aria-controls="scorecard-pane" data-scorecard-innings="2" disabled>2nd innings</button>
+    </div>
+    <div id="scorecard-pane" class="scorecard-pane" role="tabpanel" aria-labelledby="scorecard-tab-1">
+      <div id="scorecard-content"></div>
+    </div>
+  </dialog>
+  <script type="module" src="/cinematic-intro.js?v=13"></script>
+  <script src="/app.js?v=20" defer></script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+# Krikbuzz Live
+
+A responsive, desktop-first cricket match centre built with a Next.js App Router frontend, Tailwind CSS utilities, and a Node.js/Express custom server. Express continues to host the REST API and WebSocket feed while forwarding page requests to Next.js. The experience includes a 4K scroll-driven cricket film with an original vector batter illustration, a deterministic Three.js glass fracture, a premium glass scoreboard, a horizontal fixture rail and live score story. The supplied clip is scrubbed by scroll with seeks coalesced to the latest frame and capped at the source's 24 fps; its soundtrack and milestone effects are opt-in. The film resolves into the live dashboard, with a lightweight transition when WebGL is unavailable. The live match's full scorecard presents each innings' batting and bowling figures, extras, and fall of wickets, and refreshes as deliveries arrive. Mona Sans Variable is used throughout. Four demo T20 fixtures are simulated sequentially: the next stays upcoming until the live match is complete. Balls are sequenced, stored before being broadcast, and replayed over HTTP and WebSocket after a reconnect.
+
+## Run locally
+
+Requires Node.js 20.9 or newer.
+
+```powershell
+npm install
+# Copy .env.example to .env, then set GEMINI_API_KEY and a strong JWT_SECRET.
+npm run dev
+```
+
+Open [http://localhost:3000](http://localhost:3000). For production, run `npm run build` and then `npm start`; both modes use the Express custom server to provide the Next.js frontend and existing API/WebSocket services. The active fixture produces a delivery every 2.5 seconds; use `SIMULATOR_INTERVAL_MS` to change the interval (maximum 3000 ms). A T20 match ends when its chase succeeds, the batting side is all out, or 20 overs are complete, then the next ordered fixture goes live. SQLite is stored in `data/krikbuzz.db`; set `DATABASE_PATH` to use another file. Environment variables are loaded from `.env` using dotenv and can also be supplied by the shell.
+
+## Cinematic intro tuning
+
+The scroll and glass settings live in `public/cinematic-config.js`. `scrollDistanceVh` controls the pinned travel; `seekFrameRate` caps video seeks; `videoEndProgress`, `approachEndProgress`, `impactStartProgress`, `impactEndProgress`, and `explosionEndProgress` set the clip, approach, impact, and release points. After the glass impact, the text-only KRIKBUZZ wordmark grows toward the viewer and fades away; `storyBeats` and the logo progress values sequence the film's chapter cards and wordmark. `impactPoint` is normalized to the source video frame. `fragmentCount`, `explosionStrength`, `cursorStartProgress`, `cursorRepulsionRadius`, `springStiffness`, and `springDamping` tune the deterministic glass and pointer response. `soundCues` defines distinct synthesized accents at scroll milestones; the intro starts muted and the visitor can enable the supplied clip's soundtrack and sound effects with the Sound button. Cursor position steers cue panning and pitch. `mobileFragmentCount` and the pixel-ratio limits cap mobile rendering cost. The source remains a 3840 × 2160 video; scrubbing keeps at most one video seek in flight so rapid scrolling does not queue stale frames.
+
+Sign-up creates a fan account unless the email and password exactly match `ADMIN_EMAIL` and `ADMIN_PASSWORD`; those credentials can also sign in directly and will create or promote the configured admin account. Set both values in `.env` and use a strong, unique admin password. Signup never accepts a role from the request. Admins see a Match Simulation control room on the match page; every control remains protected by server-side role checks. It can start/pause automatic deliveries, set the interval, manually generate a delivery (0, 1, 2, 3, 4, 6, or wicket), generate a random next ball, and restart the live match. Restart advances the match cycle so old balls remain in history without affecting the new score. The `demo` match ID stays live across completed innings and match cycles.
+
+## Gemini
+
+Set a valid `GEMINI_API_KEY` in `.env` to enable Gemini chat moderation, three-point innings and match summaries, and optional “Ask the match” rephrasing. Optionally set `GEMINI_MODEL` (defaults to `gemini-3.1-flash-lite`). Shell environment variables take precedence over `.env`; remove a conflicting shell key before starting the app to use the file value.
+
+Ball-by-ball commentary always uses the deterministic templates in `commentary-templates.js`; Gemini is not called for individual deliveries. Chat messages pass the local blocklist and, when configured, Gemini moderation before they can be broadcast. Chat is rejected with HTTP 503 if configured AI moderation is unavailable; it is never broadcast unchecked. At the end of each innings and match, the app requests exactly three grounded, expanded summary points from Gemini. If Gemini is not configured, cooling down, or returns an invalid summary, three detailed scorecard-based points are shown instead. The match page keeps the first-batting team's innings recap and that match's overall wrap for the selected fixture.
+
+“Ask the match” sends Gemini the verified match state, both innings' scorecards, player batting and bowling figures, lineups, and ball-by-ball events, so it can answer natural-language questions about the match. Numeric claims not present in the scorecard context are rejected. Without an API key or while Gemini is cooling down, common scorecard questions are answered locally; details not in the stored match data are identified as unavailable rather than guessed.
+
+## API
+
+| Method | Path | Access |
+| --- | --- | --- |
+| `GET` | `/api/health` | Public |
+| `POST` | `/api/auth/signup` | Public; `{ "email", "password", "name" }` |
+| `POST` | `/api/auth/login` | Public; `{ "email", "password" }` |
+| `GET` | `/api/matches` | Public |
+| `GET` | `/api/matches/:id/balls?since=0` | Public; ordered balls after the sequence |
+| `GET` | `/api/matches/:id/summary?cycle=1&type=innings&innings=1` | Public; three-point completed-innings summary (`type=match` for the match recap) |
+| `WS` | `/ws?matchId=demo&since=0` | Public; replay followed by live `ball` messages |
+| `POST` | `/api/matches/:id/predictions` | Bearer token; `{ "innings", "over", "bucket" }` |
+| `GET` | `/api/matches/:id/leaderboard` | Public |
+| `GET` | `/api/matches/:id/chat` | Public |
+| `POST` | `/api/matches/:id/chat` | Bearer token; `{ "text" }` |
+| `DELETE` | `/api/matches/:id/chat/:messageId` | Admin bearer token; removes a comment from the active fixture cycle and broadcasts the deletion |
+| `POST` | `/api/matches/:id/ask` | Public; `{ "question" }` |
+| `GET` | `/api/matches/:id/simulation` | Admin bearer token; simulator status |
+| `POST` | `/api/matches/:id/simulation` | Admin bearer token; `{ "action": "start" \| "pause" }` or `{ "action": "interval", "intervalMs": 1000 \| 1500 \| 2000 \| 2500 \| 3000 }` |
+| `POST` | `/api/matches/:id/simulate` | Admin bearer token; optional `{ "runs": 0 \| 1 \| 2 \| 3 \| 4 \| 6 \| "W" }` |
+| `POST` | `/api/matches/:id/restart` | Admin bearer token; restarts the live match |
+
+Every WebSocket ball has `type: "ball"` and an increasing `seq`. A socket joins its match room before synchronous replay; persisted rows after `since` are sent in sequence order before the event loop can dispatch another simulator tick. Subsequent balls are broadcast to the room. Clients deduplicate by `seq` and reconnect with the last sequence they applied; for example, reconnecting after sequence 105 replays the match's later stored balls before live delivery resumes. Slow consumers with more than 1 MiB buffered are skipped so a broken connection cannot stall fan-out.
+
+Admin control changes broadcast `type: "simulation-status"` to connected match rooms; a restart broadcasts `type: "match-reset"` to the restarted match room.
+
+Predictions are unique per user, match, cycle, innings and over. Chat and leaderboard reads are scoped to the current fixture cycle, so they start fresh when that fixture returns in a later round. The first delivery of an over (including an extra) locks predictions; completed overs score 10 for the exact bucket, 3 for an adjacent bucket, otherwise 0. Chat limits are five messages per user in a ten-second window and abuse is rejected before persistence or fan-out. A small local blocklist remains active when Gemini moderation is not configured.
+
+## Data and scale notes
+
+SQLite is used to keep the project easy to run and persistent without external services. It is suitable for the single-process demo; high fan counts should move ball/chat/prediction data to PostgreSQL, use a Redis pub/sub channel to fan out across WebSocket instances, and shard connections behind a load balancer. Add bounded per-client queues, backpressure metrics, reconnect jitter, and a single simulator lease. Redis pub/sub is not the replay source: durable sequence rows remain authoritative.
+
+At 100,000 fans, persistent connection memory, network egress per event, event-loop fan-out and reconnect storms are likely to become bottlenecks before the small simulator. Gemini is not called per delivery; AI requests are limited to chat moderation, completed-innings and match summaries, and optional “Ask the match” answer formatting. For production, move AI requests to a worker queue and instrument delivery-to-client latency, queue depth, socket buffer size, and dropped/slow consumers.
+
+The client also registers a service worker to cache its app shell and last match/ball API responses, and offers browser speech recognition where supported.
+
+## Tests
+
+```powershell
+npm test
+```

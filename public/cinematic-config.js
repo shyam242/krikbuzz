@@ -1,0 +1,40 @@
+export const cinematicConfig = Object.freeze({
+  scrollDistanceVh: 360,
+  seekFrameRate: 24,
+  videoEndProgress: 0.84,
+  approachEndProgress: 0.88,
+  impactStartProgress: 0.88,
+  impactEndProgress: 0.9,
+  explosionEndProgress: 0.95,
+  revealStartProgress: 0.94,
+  revealEndProgress: 0.995,
+  logoStartProgress: 0.92,
+  logoPeakProgress: 0.96,
+  logoFadeStartProgress: 0.965,
+  logoEndProgress: 1,
+  dashboardRevealProgress: 0.985,
+  introLogoFadeProgress: 0.12,
+  storyBeats: [
+    { at: 0.04, label: "01  /  THE OPENING", title: "THE MOMENT BEFORE" },
+    { at: 0.35, label: "02  /  THE TURN", title: "ONE BALL CHANGES EVERYTHING" },
+    { at: 0.68, label: "03  /  THE STAND", title: "EVERY FAN IS IN THE GAME" }
+  ],
+  impactPoint: { x: 0.5, y: 0.5 },
+  videoApproachScale: 1.16,
+  fragmentCount: 34,
+  mobileFragmentCount: 24,
+  explosionStrength: 1.15,
+  cursorStartProgress: 0.88,
+  cursorRepulsionRadius: 2.15,
+  springStiffness: 34,
+  springDamping: 8,
+  maxPixelRatio: 1.35,
+  mobileMaxPixelRatio: 1,
+  soundCues: [
+    { at: 0.16, kind: "sweep", frequency: 92, endFrequency: 156, gain: 0.19, duration: 0.8, filter: 520 },
+    { at: 0.56, kind: "rise", frequency: 174, endFrequency: 262, gain: 0.12, duration: 0.55, filter: 1100 },
+    { at: 0.885, kind: "impact", frequency: 74, endFrequency: 42, gain: 0.48, duration: 0.52, filter: 180 },
+    { at: 0.91, kind: "shatter", frequency: 920, endFrequency: 340, gain: 0.2, duration: 0.72, filter: 3800 },
+    { at: 0.965, kind: "reveal", frequency: 520, endFrequency: 780, gain: 0.16, duration: 0.72, filter: 2400 }
+  ]
+});
