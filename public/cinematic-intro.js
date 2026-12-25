@@ -18,6 +18,22 @@ export class CinematicIntro {
     this.soundButton = soundButton;
     this.flash = flash;
     this.title = title;
+    this.titleLetters = [...title.querySelectorAll(".cinematic-title-letter")];
+    this.activeTitleLetter = null;
+    this.pointer = { x: 0, y: 0 };
+    this.pointerFrame = 0;
+    this.onPointerMove = event => {
+      this.pointer.x = event.clientX;
+      this.pointer.y = event.clientY;
+      if (this.pointerFrame) return;
+      this.pointerFrame = window.requestAnimationFrame(() => {
+        this.pointerFrame = 0;
+        this.updateTitleLetters();
+      });
+    };
+    this.onPointerOut = event => {
+      if (!event.relatedTarget) this.resetTitleLetters();
+    };
     this.artwork = stage.querySelector(".cinematic-artwork");
     this.beat = {
       container: stage.querySelector(".cinematic-beat"),
@@ -58,6 +74,50 @@ export class CinematicIntro {
       ? 16
       : headerHeight + 12;
     this.stage.style.setProperty("--intro-controls-top", `${top}px`);
+  }
+
+  updateTitleLetters() {
+    const activeLetter = this.titleLetters.find(letter => {
+      const rect = letter.getBoundingClientRect();
+      return this.pointer.x >= rect.left && this.pointer.x <= rect.right &&
+        this.pointer.y >= rect.top && this.pointer.y <= rect.bottom;
+    }) || null;
+    if (this.activeTitleLetter && this.activeTitleLetter !== activeLetter) {
+      this.resetTitleLetter(this.activeTitleLetter);
+    }
+    this.activeTitleLetter = activeLetter;
+    if (!activeLetter) return;
+
+    const index = this.titleLetters.indexOf(activeLetter);
+    const rect = activeLetter.getBoundingClientRect();
+    const offsetX = (this.pointer.x - (rect.left + rect.width / 2)) / (rect.width / 2);
+    const offsetY = (this.pointer.y - (rect.top + rect.height / 2)) / (rect.height / 2);
+    const variation = 0.82 + (index % 4) * 0.08;
+    const hues = [38, 8, 48, 180, 28, 350, 195, 42];
+    activeLetter.style.setProperty("--cursor-x", `${offsetX * 14 * variation}px`);
+    activeLetter.style.setProperty("--cursor-y", `${(-7 + offsetY * 5) * variation}px`);
+    activeLetter.style.setProperty(
+      "--cursor-rotate",
+      `${offsetX * (index % 2 ? -12 : 12)}deg`
+    );
+    activeLetter.style.setProperty("--cursor-scale", "1.1");
+    activeLetter.style.setProperty("--cursor-glow", "12px");
+    activeLetter.style.setProperty("--cursor-hue", String(hues[index % hues.length]));
+  }
+
+  resetTitleLetter(letter) {
+    letter.style.setProperty("--cursor-x", "0px");
+    letter.style.setProperty("--cursor-y", "0px");
+    letter.style.setProperty("--cursor-rotate", "0deg");
+    letter.style.setProperty("--cursor-scale", "1");
+    letter.style.setProperty("--cursor-glow", "0px");
+  }
+
+  resetTitleLetters() {
+    if (this.pointerFrame) window.cancelAnimationFrame(this.pointerFrame);
+    this.pointerFrame = 0;
+    this.titleLetters.forEach(letter => this.resetTitleLetter(letter));
+    this.activeTitleLetter = null;
   }
 
   async loadGlass() {
@@ -116,7 +176,6 @@ export class CinematicIntro {
     this.title.style.setProperty("--brand-zoom-scale", String(logoScale));
     this.title.style.setProperty("--brand-zoom-y", `${logoLift}px`);
     this.title.style.setProperty("--brand-blur", `${logoBlur}px`);
-    this.title.style.setProperty("--brand-sweep", `${logoEntry * 100}%`);
     const beatIndex = this.config.storyBeats.reduce(
       (active, beat, index) => progress >= beat.at ? index : active,
       -1
@@ -150,6 +209,10 @@ export class CinematicIntro {
   start() {
     this.sizeSection();
     this.applyProgress(0);
+    if (!this.reducedMotion) {
+      window.addEventListener("pointermove", this.onPointerMove, { passive: true });
+      window.addEventListener("pointerout", this.onPointerOut);
+    }
     this.onSoundClick = () => this.audio.toggle();
     this.soundButton.addEventListener("click", this.onSoundClick);
     this.onResize = () => {
@@ -221,6 +284,9 @@ export class CinematicIntro {
     this.scrollVideo.dispose();
     this.audio.dispose();
     this.soundButton.removeEventListener("click", this.onSoundClick);
+    window.removeEventListener("pointermove", this.onPointerMove);
+    window.removeEventListener("pointerout", this.onPointerOut);
+    this.resetTitleLetters();
     if (this.glass) this.glass.dispose();
     if (this.glassObserver) this.glassObserver.disconnect();
     window.removeEventListener("resize", this.onResize);

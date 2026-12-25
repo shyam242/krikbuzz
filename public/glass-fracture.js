@@ -426,10 +426,10 @@ export class GlassFracture {
     this.random = seededRandom(20261223);
     const isMobile = this.width < 12 * 760 / Math.max(1, window.innerHeight);
     const count = isMobile ? this.config.mobileFragmentCount : this.config.fragmentCount;
-    const bounds = this.canvas.getBoundingClientRect();
+    const canvasBounds = this.canvas.getBoundingClientRect();
     const impact = this.getImpact(
-      this.canvas.clientWidth || bounds.width,
-      this.canvas.clientHeight || bounds.height
+      this.canvas.clientWidth || canvasBounds.width,
+      this.canvas.clientHeight || canvasBounds.height
     );
     const seeds = makeSeeds(count, this.width, this.height, impact, this.random);
     const faceBase = new THREE.MeshPhysicalMaterial({

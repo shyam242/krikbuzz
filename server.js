@@ -50,24 +50,24 @@ const DEMO_FIXTURES = [
   {
     id: "demo-eng-sa", title: "England vs South Africa", demoOrder: 2,
     homeTeam: "England", homeCode: "ENG", awayTeam: "South Africa", awayCode: "SA",
-    homePlayers: ["Jos Buttler", "Phil Salt", "Harry Brook", "Ben Stokes", "Liam Livingstone", "Sam Curran"],
-    awayPlayers: ["Quinton de Kock", "Aiden Markram", "Heinrich Klaasen", "David Miller", "Marco Jansen", "Tristan Stubbs"],
+    homePlayers: ["Jos Buttler", "Phil Salt", "Harry Brook", "Ben Stokes", "Liam Livingstone", "Sam Curran", "Jofra Archer", "Adil Rashid", "Chris Woakes", "Reece Topley", "Mark Wood"],
+    awayPlayers: ["Quinton de Kock", "Aiden Markram", "Heinrich Klaasen", "David Miller", "Marco Jansen", "Tristan Stubbs", "Kagiso Rabada", "Anrich Nortje", "Keshav Maharaj", "Lungi Ngidi", "Reeza Hendricks"],
     homeBowlers: ["Jofra Archer", "Mark Wood", "Adil Rashid", "Sam Curran", "Chris Woakes"],
     awayBowlers: ["Kagiso Rabada", "Anrich Nortje", "Keshav Maharaj", "Marco Jansen", "Lungi Ngidi"]
   },
   {
     id: "demo-nz-pak", title: "New Zealand vs Pakistan", demoOrder: 3,
     homeTeam: "New Zealand", homeCode: "NZ", awayTeam: "Pakistan", awayCode: "PAK",
-    homePlayers: ["Finn Allen", "Devon Conway", "Kane Williamson", "Daryl Mitchell", "Glenn Phillips", "Mark Chapman"],
-    awayPlayers: ["Babar Azam", "Mohammad Rizwan", "Fakhar Zaman", "Saim Ayub", "Iftikhar Ahmed", "Shadab Khan"],
+    homePlayers: ["Finn Allen", "Devon Conway", "Kane Williamson", "Daryl Mitchell", "Glenn Phillips", "Mark Chapman", "Trent Boult", "Matt Henry", "Mitchell Santner", "Lockie Ferguson", "James Neesham"],
+    awayPlayers: ["Babar Azam", "Mohammad Rizwan", "Fakhar Zaman", "Saim Ayub", "Iftikhar Ahmed", "Shadab Khan", "Shaheen Afridi", "Naseem Shah", "Haris Rauf", "Mohammad Nawaz", "Abrar Ahmed"],
     homeBowlers: ["Trent Boult", "Matt Henry", "Mitchell Santner", "Lockie Ferguson", "James Neesham"],
     awayBowlers: ["Shaheen Afridi", "Naseem Shah", "Haris Rauf", "Shadab Khan", "Mohammad Nawaz"]
   },
   {
     id: "demo-sl-ban", title: "Sri Lanka vs Bangladesh", demoOrder: 4,
     homeTeam: "Sri Lanka", homeCode: "SL", awayTeam: "Bangladesh", awayCode: "BAN",
-    homePlayers: ["Pathum Nissanka", "Kusal Mendis", "Charith Asalanka", "Dhananjaya de Silva", "Dasun Shanaka", "Wanindu Hasaranga"],
-    awayPlayers: ["Litton Das", "Tanzid Hasan", "Najmul Hossain Shanto", "Towhid Hridoy", "Shakib Al Hasan", "Mahmudullah"],
+    homePlayers: ["Pathum Nissanka", "Kusal Mendis", "Charith Asalanka", "Dhananjaya de Silva", "Dasun Shanaka", "Wanindu Hasaranga", "Maheesh Theekshana", "Dilshan Madushanka", "Matheesha Pathirana", "Kusal Perera", "Dushmantha Chameera"],
+    awayPlayers: ["Litton Das", "Tanzid Hasan", "Najmul Hossain Shanto", "Towhid Hridoy", "Shakib Al Hasan", "Mahmudullah", "Taskin Ahmed", "Mustafizur Rahman", "Mehidy Hasan", "Shoriful Islam", "Tanzim Hasan Sakib"],
     homeBowlers: ["Wanindu Hasaranga", "Maheesh Theekshana", "Dilshan Madushanka", "Matheesha Pathirana", "Dasun Shanaka"],
     awayBowlers: ["Taskin Ahmed", "Mustafizur Rahman", "Shakib Al Hasan", "Mehidy Hasan", "Shoriful Islam"]
   }
@@ -113,6 +113,7 @@ function createApplication(options = {}) {
   const vapidSubject = options.vapidSubject || VAPID_SUBJECT;
   const pushProvider = options.webPush || webPush;
   const pushEnabled = Boolean(vapidPublicKey && vapidPrivateKey);
+  const random = options.random || Math.random;
   if (Boolean(vapidPublicKey) !== Boolean(vapidPrivateKey)) {
     throw new Error("VAPID_PUBLIC_KEY and VAPID_PRIVATE_KEY must be configured together");
   }
@@ -322,6 +323,22 @@ function createApplication(options = {}) {
       SELECT COALESCE(SUM(runs + extras), 0) AS runs FROM balls
       WHERE match_id = ? AND cycle = ? AND innings = 1
     `).get(matchId, match.cycle).runs;
+    const fixture = DEMO_FIXTURE_BY_ID.get(matchId);
+    const battingLineup = fixture
+      ? match.innings === 1 ? fixture.homePlayers : fixture.awayPlayers
+      : [];
+    let striker = battingLineup[0] || null;
+    let nonStriker = battingLineup[1] || null;
+    let nextBatterIndex = 2;
+    let inningsLegalBalls = 0;
+    for (const ball of statements.cycleBalls.all(matchId, match.cycle, match.innings)) {
+      if (ball.is_wicket) striker = battingLineup[nextBatterIndex++] || null;
+      if (ball.runs % 2 === 1) [striker, nonStriker] = [nonStriker, striker];
+      inningsLegalBalls += ball.is_legal;
+      if (ball.is_legal && inningsLegalBalls % 6 === 0) {
+        [striker, nonStriker] = [nonStriker, striker];
+      }
+    }
     return {
       runs: total,
       wickets: row.wickets,
@@ -334,6 +351,8 @@ function createApplication(options = {}) {
       firstInningsRuns,
       runsRequired: match.innings === 2 ? Math.max(0, firstInningsRuns + 1 - total) : null,
       ballsRemaining: Math.max(0, 120 - legalBalls),
+      striker,
+      nonStriker,
       result: match.result
     };
   }
@@ -709,7 +728,7 @@ function createApplication(options = {}) {
         runs = manualRuns;
       }
     } else {
-      const outcome = Math.random();
+      const outcome = random();
       if (outcome < 0.045) {
         extras = 1;
         extraType = "wide";
@@ -731,8 +750,9 @@ function createApplication(options = {}) {
     const fixture = DEMO_FIXTURE_BY_ID.get(matchId);
     const battingLineup = match.innings === 1 ? fixture.homePlayers : fixture.awayPlayers;
     const bowlingLineup = match.innings === 1 ? fixture.awayBowlers : fixture.homeBowlers;
-    const batterIndex = Math.min(wickets, battingLineup.length - 1);
-    const batter = battingLineup[batterIndex];
+    const currentScore = getCurrentScore(matchId);
+    const batter = currentScore.striker;
+    if (!batter) throw new Error("No batters remain");
     const bowler = bowlingLineup[completedOvers % bowlingLineup.length];
     const placeholder = {
       matchId, cycle: match.cycle, innings: match.innings, over, ball: ballNumber,
@@ -748,6 +768,8 @@ function createApplication(options = {}) {
       extras, extraType, Number(isWicket), Number(isLegal), commentary);
     const ball = encodeBall(statements.ballBySeq.get(inserted.lastInsertRowid));
     const score = getCurrentScore(matchId);
+    ball.striker = score.striker;
+    ball.nonStriker = score.nonStriker;
     sendToMatch(matchId, ball);
     if (ball.isWicket) sendWicketPush(ball, score, fixtureDetails(match));
 

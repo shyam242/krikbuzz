@@ -88,6 +88,40 @@ test("the scorecard API snapshots the current cycle and the match-wide replay se
   }
 });
 
+test("the crease shows active batters and simulator odd runs rotate the strike", async () => {
+  const outcomes = [0.4, 0.75, 0.4];
+  const creaseApplication = createApplication({
+    dbPath: ":memory:",
+    startSimulator: false,
+    random: () => outcomes.shift()
+  });
+  try {
+    await new Promise(resolve => creaseApplication.server.listen(0, "127.0.0.1", resolve));
+    const first = creaseApplication.deliverBall("demo");
+    const second = creaseApplication.deliverBall("demo");
+    const third = creaseApplication.deliverBall("demo");
+    assert.deepEqual([first.runs, second.runs], [1, 3]);
+    assert.deepEqual([first.batter, second.batter, third.batter], [
+      "Rohit Sharma", "Shubman Gill", "Rohit Sharma"
+    ]);
+
+    const url = `http://127.0.0.1:${creaseApplication.server.address().port}`;
+    creaseApplication.deliverBall("demo", "W");
+    creaseApplication.deliverBall("demo", 0);
+    creaseApplication.deliverBall("demo", 0);
+    const seventhBall = creaseApplication.deliverBall("demo", 0);
+    assert.equal(seventhBall.batter, "Rohit Sharma");
+    const { match } = await (await fetch(`${url}/api/matches/demo/scorecard`)).json();
+    assert.equal(match.striker, "Rohit Sharma");
+    assert.equal(match.nonStriker, "Virat Kohli");
+  } finally {
+    if (creaseApplication.server.listening) {
+      await new Promise(resolve => creaseApplication.server.close(resolve));
+    }
+    creaseApplication.close();
+  }
+});
+
 test("push subscriptions are validated and wickets are sent without blocking the simulator", async () => {
   let staleSubscription = false;
   const deliveries = [];
@@ -305,18 +339,24 @@ test("the cinematic story serves its local animation modules and source clip", a
   const threeModule = await responses[5].text();
   assert.match(threeModule, /three\.core\.js/);
   const html = await (await fetch(baseUrl)).text();
+  assert.match(html, /styles\.css\?v=70/);
+  assert.match(html, /cinematic-intro\.js\?v=16/);
+  assert.match(html, /app\.js\?v=39/);
   assert.match(html, /<video id="cinematic-video"[^>]*preload="auto"/);
   assert.match(html, /src="\/videos\/cricket-intro\.mp4"/);
   assert.match(html, /src="\/videos\/cricket-intro-audio\.mp3"/);
   assert.match(html, /class="cinematic-title"/);
-  assert.match(html, /class="cinematic-title-word">KRIKBUZZ</);
+  assert.match(html, /class="cinematic-title-word">(?:<span class="cinematic-title-letter">[A-Z]<\/span>){8}<\/span>/);
   assert.doesNotMatch(html, /cinematic-title-mark/);
+  assert.match(await responses[0].text(), /updateTitleLetters\(\)/);
   assert.match(html, /class="cinematic-beat"/);
   assert.match(html, /id="intro-sound"[^>]*aria-pressed="false"/);
   assert.doesNotMatch(html, /<video[^>]*\bautoplay\b/);
   assert.match(await responses[10].text(), /class CinematicAudio/);
   assert.match(await responses[2].text(), /video\.seeking/);
-  assert.match(await (await fetch(`${baseUrl}/styles.css`)).text(), /font: "Mona Sans Variable"/);
+  const styles = await (await fetch(`${baseUrl}/styles.css`)).text();
+  assert.match(styles, /font: "Mona Sans Variable"/);
+  assert.match(styles, /\.cinematic-title-letter\s*\{[^}]*-webkit-background-clip:\s*text/);
 });
 
 test("the service worker does not cache the Next.js homepage as a legacy static shell", async () => {
@@ -325,6 +365,7 @@ test("the service worker does not cache the Next.js homepage as a legacy static 
   assert.match(serviceWorker, /request\.mode === "navigate"/);
   assert.match(serviceWorker, /SCORECARD_CACHE/);
   assert.match(serviceWorker, /addEventListener\("push"/);
+  assert.match(serviceWorker, /!url\.search \? await caches\.match\(url\.pathname\)/);
   const manifest = await (await fetch(`${baseUrl}/manifest.webmanifest`)).json();
   assert.equal(manifest.display, "standalone");
   assert.equal(manifest.scope, "/");
@@ -338,8 +379,20 @@ test("the service worker does not cache the Next.js homepage as a legacy static 
   const html = await (await fetch(baseUrl)).text();
   assert.match(html, /id="analytics-open"[^>]*>Advanced analytics/);
   assert.match(html, /<dialog id="analytics-dialog"/);
+  assert.match(html, /id="sticky-scoreboard"/);
+  assert.match(html, /id="prediction-countdown"/);
   const appScript = await (await fetch(`${baseUrl}/app.js`)).text();
   assert.match(appScript, /svg\.append\(label\);\s*return label;/);
+  assert.match(appScript, /function setupStickyScoreboard\(\)/);
+  assert.match(appScript, /function animateScoreEvent\(ball\)/);
+  assert.match(appScript, /ball-row--wicket/);
+  assert.match(appScript, /serviceWorker\.register\("\/sw\.js\?v=95"\)/);
+  const styles = await (await fetch(`${baseUrl}/styles.css`)).text();
+  assert.match(styles, /\.side-column\s*\{\s*position:\s*sticky;/);
+  assert.match(styles, /score-impact-boundary/);
+  assert.match(styles, /wicket-badge-impact/);
+  assert.match(styles, /boundary-badge-impact/);
+  assert.match(styles, /prefers-reduced-motion:\s*reduce/);
   for (const chart of ["Manhattan", "Worm", "Run-rate progression", "Boundary & scoring distribution", "Partnerships"]) {
     assert.ok(appScript.includes(chart), `analytics includes ${chart}`);
   }

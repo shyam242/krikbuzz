@@ -28,11 +28,17 @@ Copy the generated public and private keys into `.env` as `VAPID_PUBLIC_KEY` and
 
 ## Advanced match analytics
 
-Open **Advanced analytics** beside the scorecard to view the current fixture's Manhattan chart, cumulative-score worm, run-rate progression, boundary/scoring distribution, and partnership stands. Charts update with deliveries and are calculated from the selected match cycle, so they start fresh when that fixture begins a new round. Partnership totals show team runs and legal balls between wickets; the simulator does not currently record non-striker identities, so player-pair names are not displayed.
+Open **Advanced analytics** beside the scorecard to view the current fixture's Manhattan chart, cumulative-score worm, run-rate progression, boundary/scoring distribution, and partnership stands. Charts update with deliveries and are calculated from the selected match cycle, so they start fresh when that fixture begins a new round. Partnership totals show team runs and legal balls between wickets.
+
+## Live match experience
+
+The compact live scoreboard stays at the top after the full scorecard scrolls out of view. On desktop, the leaderboard and fan chat stay in a scrollable sticky sidebar. The prediction panel counts down deliveries until the next-over call locks, while incoming wickets and boundaries animate on the scoreboard and delivery feed; those effects respect the device's reduced-motion preference.
 
 ## Cinematic intro tuning
 
 The scroll and glass settings live in `public/cinematic-config.js`. `scrollDistanceVh` controls the pinned travel; `seekFrameRate` caps video seeks; `videoEndProgress`, `approachEndProgress`, `impactStartProgress`, `impactEndProgress`, and `explosionEndProgress` set the clip, approach, impact, and release points. After the glass impact, the text-only KRIKBUZZ wordmark grows toward the viewer and fades away; `storyBeats` and the logo progress values sequence the film's chapter cards and wordmark. `impactPoint` is normalized to the source video frame. `fragmentCount`, `explosionStrength`, `cursorStartProgress`, `cursorRepulsionRadius`, `springStiffness`, and `springDamping` tune the deterministic glass and pointer response. `soundCues` defines distinct synthesized accents at scroll milestones; the intro starts muted and the visitor can enable the supplied clip's soundtrack and sound effects with the Sound button. Cursor position steers cue panning and pitch. `mobileFragmentCount` and the pixel-ratio limits cap mobile rendering cost. The source remains a 3840 × 2160 video; scrubbing keeps at most one video seek in flight so rapid scrolling does not queue stale frames.
+
+The KRIKBUZZ intro wordmark stays on one line. Only the letter under the cursor moves, tilts, and glows; it returns to its original position when the cursor leaves. Pointer updates are frame-limited, and the effect is disabled when reduced motion is requested.
 
 Sign-up creates a fan account unless the email and password exactly match `ADMIN_EMAIL` and `ADMIN_PASSWORD`; those credentials can also sign in directly and will create or promote the configured admin account. Set both values in `.env` and use a strong, unique admin password. Signup never accepts a role from the request. Admins see a Match Simulation control room on the match page; every control remains protected by server-side role checks. It can start/pause automatic deliveries, set the interval, manually generate a delivery (0, 1, 2, 3, 4, 6, or wicket), generate a random next ball, and restart the live match. Restart advances the match cycle so old balls remain in history without affecting the new score. The `demo` match ID stays live across completed innings and match cycles.
 
@@ -72,7 +78,7 @@ Ball-by-ball commentary always uses the deterministic templates in `commentary-t
 
 Every WebSocket ball has `type: "ball"` and an increasing `seq`. A socket joins its match room before synchronous replay; persisted rows after `since` are sent in sequence order before the event loop can dispatch another simulator tick. Subsequent balls are broadcast to the room. Clients deduplicate by `seq` and reconnect with the last sequence they applied; for example, reconnecting after sequence 105 replays the match's later stored balls before live delivery resumes. Slow consumers with more than 1 MiB buffered are skipped so a broken connection cannot stall fan-out.
 
-Admin control changes broadcast `type: "simulation-status"` to connected match rooms; a restart broadcasts `type: "match-reset"` to the restarted match room.
+Admin control changes broadcast `type: "simulation-status"` to connected match rooms; a restart broadcasts `type: "match-reset"` to the restarted match room. The simulator tracks the two active batters, rotates strike after odd credited runs and at the end of each over, and sends the next randomized delivery to the striker. The crease panel shows only those active batters, with their current individual figures.
 
 Predictions are unique per user, match, cycle, innings and over. Chat and leaderboard reads are scoped to the current fixture cycle, so they start fresh when that fixture returns in a later round. The first delivery of an over (including an extra) locks predictions; completed overs score 10 for the exact bucket, 3 for an adjacent bucket, otherwise 0. Chat limits are five messages per user in a ten-second window and abuse is rejected before persistence or fan-out. A small local blocklist remains active when Gemini moderation is not configured.
 

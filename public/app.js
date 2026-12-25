@@ -36,6 +36,8 @@
     simulationBusy: false,
     adminVerified: false,
     scorecardInnings: 1,
+    scoreImpactTimer: null,
+    lastAnimatedSeq: 0,
     vapidPublicKey: null,
     serviceWorkerRegistration: null
   };
@@ -360,6 +362,46 @@
     initial.textContent = team.name.trim().charAt(0).toUpperCase();
   }
 
+  function updateStickyScoreboard() {
+    if (!$("#sticky-scoreboard")) return;
+    const batting = state.score.innings === 2 ? state.match.awayCode : state.match.homeCode;
+    $("#sticky-live-label").textContent = state.match.status === "live" ? "LIVE" : state.match.status.toUpperCase();
+    $("#sticky-batting-code").textContent = batting;
+    $("#sticky-score").textContent = `${state.score.runs}/${state.score.wickets}`;
+    $("#sticky-overs").textContent = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6} ov`;
+    $("#sticky-run-rate").textContent = `CRR ${Number(state.score.runRate || 0).toFixed(2)}`;
+    const chase = $("#sticky-chase");
+    chase.hidden = state.match.status !== "live" || state.score.innings !== 2;
+    chase.textContent = chase.hidden ? "" : `Need ${state.score.runsRequired} · ${state.score.ballsRemaining} balls`;
+  }
+
+  function setupStickyScoreboard() {
+    const scoreboard = $("#sticky-scoreboard");
+    const source = $("#live-match .score-card");
+    if (!scoreboard || !source) return;
+    const syncVisibility = () => {
+      const visible = source.getBoundingClientRect().bottom < 0;
+      scoreboard.hidden = !visible;
+      scoreboard.setAttribute("aria-hidden", String(!visible));
+    };
+    window.addEventListener("scroll", syncVisibility, { passive: true });
+    window.addEventListener("resize", syncVisibility);
+    syncVisibility();
+  }
+
+  function animateScoreEvent(ball) {
+    const event = ball.isWicket ? "wicket" : ball.runs >= 4 ? "boundary" : null;
+    if (!event) return;
+    const card = $("#live-match .score-card");
+    card.classList.remove("score-impact-wicket", "score-impact-boundary");
+    clearTimeout(state.scoreImpactTimer);
+    void card.offsetWidth;
+    card.classList.add(`score-impact-${event}`);
+    state.scoreImpactTimer = setTimeout(() => {
+      card.classList.remove(`score-impact-${event}`);
+    }, 850);
+  }
+
   function updateScore() {
     if (!state.match) return;
     const home = { name: state.match.homeTeam, code: state.match.homeCode };
@@ -389,6 +431,7 @@
     $("#runs-required").textContent = state.score.runsRequired === null || state.score.runsRequired === undefined
       ? "—"
       : `Need ${state.score.runsRequired} off ${state.score.ballsRemaining} balls`;
+    updateStickyScoreboard();
     if ($("#experience-score")) {
       $("#experience-score-status").textContent = state.match.status === "live" ? "LIVE SCORE" : state.match.status.toUpperCase();
       $("#experience-format").textContent = state.match.format;
@@ -416,17 +459,22 @@
       if (ball.extraType !== "wide") current.balls++;
       totals.set(ball.batter, current);
     }
-    const ordered = [...totals.keys()].sort((a, b) => totals.get(b).runs - totals.get(a).runs);
-    const names = [...ordered, "Awaiting batter"].slice(0, 2);
-    names.forEach((name, index) => {
-      const score = totals.get(name) || { runs: 0, balls: 0 };
+    const activeBatters = [state.match?.striker, state.match?.nonStriker];
+    const strip = $(".player-strip");
+    strip.hidden = state.match?.status !== "live" || activeBatters.every(name => !name);
+    activeBatters.forEach((name, index) => {
       const position = index === 0 ? "one" : "two";
+      const card = $(`#batter-${position}-name`).closest(".player-card");
+      card.hidden = !name;
+      if (!name) return;
+      const score = totals.get(name) || { runs: 0, balls: 0 };
       $(`#batter-${position}-name`).textContent = name;
       $(`#batter-${position}-avatar`).textContent = initials(name);
       $(`#batter-${position}-runs`).innerHTML = `${score.runs} <small>(${score.balls})</small>`;
     });
+    $("#striker-mark").hidden = !activeBatters[0];
+    $("#batter-one-avatar").className = "player-avatar avatar-blue";
     $("#batter-two-avatar").className = "player-avatar avatar-orange";
-    $("#striker-mark").hidden = true;
     const inningsOne = state.balls.filter(ball => ball.cycle === state.score.cycle && ball.innings === 1);
     if (state.score.innings === 1 || inningsOne.length === 0) {
       $("#opponent-score").textContent = "Yet to bat";
@@ -1109,6 +1157,12 @@
     for (const ball of [...displayedBalls].reverse()) {
       const item = document.createElement("li");
       item.className = "ball-row";
+      const isFreshDelivery = ball.seq === state.lastSeq && state.lastAnimatedSeq !== ball.seq;
+      if (isFreshDelivery) {
+        state.lastAnimatedSeq = ball.seq;
+        if (ball.isWicket) item.classList.add("ball-row--wicket");
+        else if (ball.runs >= 4) item.classList.add("ball-row--boundary");
+      }
       const over = document.createElement("span");
       over.className = "ball-over";
       over.textContent = ball.overLabel;
@@ -1225,7 +1279,10 @@
       state.match.wickets = state.score.wickets;
       state.match.legalBalls = state.score.legalBalls;
       state.match.overs = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6}`;
+      state.match.striker = ball.striker ?? state.match.striker;
+      state.match.nonStriker = ball.nonStriker ?? state.match.nonStriker;
       updateScore();
+      animateScoreEvent(ball);
     }
     renderFeed();
     saveOfflineScorecard();
@@ -1333,6 +1390,7 @@
     state.lastSeq = Number.isSafeInteger(scorecard.lastSeq)
       ? scorecard.lastSeq
       : Math.max(...balls.map(ball => ball.seq), 0);
+    state.lastAnimatedSeq = state.lastSeq;
     localStorage.setItem("krikbuzz-seq", String(state.lastSeq));
     saveOfflineScorecard();
     updateScore();
@@ -1583,6 +1641,7 @@
   function updatePredictionOver() {
     if (state.match?.status !== "live") {
       $("#prediction-over").textContent = "MATCH NOT LIVE";
+      $("#prediction-countdown").textContent = "Predictions unavailable";
       $("#predict-button").dataset.locked = "false";
       $("#predict-button").disabled = true;
       $("#prediction-options").querySelectorAll("input").forEach(input => { input.disabled = true; });
@@ -1598,6 +1657,10 @@
     $("#prediction-over").textContent = `OVER ${nextOver}`;
     const key = `${state.score.cycle}-${state.score.innings}-${nextOver}`;
     const locked = Boolean($("#predict-button").dataset.lockedKey === key);
+    const ballsUntilLock = hasStarted ? 6 - (state.score.legalBalls % 6) + 1 : 1;
+    $("#prediction-countdown").textContent = locked
+      ? "Your call is locked"
+      : `Locks in ${ballsUntilLock} ${ballsUntilLock === 1 ? "ball" : "balls"}`;
     $("#predict-button").dataset.locked = String(locked);
     $("#predict-button").textContent = locked ? "Prediction locked ✓" : "Lock my prediction ↗";
     $("#prediction-options").querySelectorAll("input").forEach(input => { input.disabled = locked || !state.user; });
@@ -1936,7 +1999,7 @@
   }
 
   if ("serviceWorker" in navigator) {
-    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=86").then(registration => {
+    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=95").then(registration => {
       state.serviceWorkerRegistration = registration;
       refreshWicketAlertButton();
       return registration;
@@ -1949,6 +2012,7 @@
   } else {
     setWicketAlertButton("Not supported", true, false, "This browser does not support service workers.");
   }
+  setupStickyScoreboard();
   window.addEventListener("offline", () => {
     setConnection("disconnected", "Offline");
     showNotice("You are offline. The last saved scorecard is available.", true);

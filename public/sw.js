@@ -1,4 +1,4 @@
-const STATIC_CACHE = "krikbuzz-static-v86";
+const STATIC_CACHE = "krikbuzz-static-v95";
 const SCORECARD_CACHE = "krikbuzz-scorecards-v1";
 const STATIC_ASSETS = [
   "/styles.css",
@@ -119,7 +119,8 @@ self.addEventListener("fetch", event => {
 
   if (STATIC_ASSETS.includes(url.pathname) || url.pathname.startsWith("/_next/static/")) {
     event.respondWith((async () => {
-      const cached = await caches.match(request) || await caches.match(url.pathname);
+      const cached = await caches.match(request) ||
+        (!url.search ? await caches.match(url.pathname) : null);
       if (cached) return cached;
       const response = await fetch(request);
       if (response.ok) {

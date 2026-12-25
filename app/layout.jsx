@@ -26,12 +26,12 @@ export default function RootLayout({ children }) {
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
         <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/mona-sans@5.3.0/wdth.css" />
-        <link rel="stylesheet" href="/styles.css?v=65" />
+        <link rel="stylesheet" href="/styles.css?v=70" />
       </head>
       <body suppressHydrationWarning>
         {children}
-        <Script src="/cinematic-intro.js?v=13" type="module" strategy="afterInteractive" />
-        <Script src="/app.js?v=31" strategy="afterInteractive" />
+        <Script src="/cinematic-intro.js?v=16" type="module" strategy="afterInteractive" />
+        <Script src="/app.js?v=39" strategy="afterInteractive" />
       </body>
     </html>
   );

@@ -14,7 +14,7 @@
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource-variable/mona-sans@5.3.0/wdth.css">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/styles.css?v=65">
+  <link rel="stylesheet" href="/styles.css?v=70">
   <title>Krikbuzz Live · Match Centre</title>
 </head>
 <body>
@@ -46,6 +46,17 @@
     </nav>
   </header>
 
+  <div id="sticky-scoreboard" class="sticky-scoreboard" aria-hidden="true" hidden>
+    <span class="sticky-score-live"><i aria-hidden="true"></i><span id="sticky-live-label">LIVE</span></span>
+    <div class="sticky-score-main">
+      <strong id="sticky-batting-code">IND</strong>
+      <strong id="sticky-score">0/0</strong>
+      <span id="sticky-overs">0.0 ov</span>
+      <span id="sticky-run-rate">CRR 0.00</span>
+    </div>
+    <span id="sticky-chase" class="sticky-score-chase" hidden>—</span>
+  </div>
+
   <main class="page-shell">
     <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
     <section id="cricket-experience" class="cricket-experience" aria-label="Scroll through the cricket film">
@@ -68,7 +79,7 @@
           <strong id="cinematic-beat-title"></strong>
         </div>
         <div class="cinematic-title" aria-hidden="true">
-          <span class="cinematic-title-word">KRIKBUZZ</span>
+          <span class="cinematic-title-word"><span class="cinematic-title-letter">K</span><span class="cinematic-title-letter">R</span><span class="cinematic-title-letter">I</span><span class="cinematic-title-letter">K</span><span class="cinematic-title-letter">B</span><span class="cinematic-title-letter">U</span><span class="cinematic-title-letter">Z</span><span class="cinematic-title-letter">Z</span></span>
         </div>
         <div class="cinematic-scroll-cue" aria-hidden="true"><span>SCROLL TO ENTER</span><i></i></div>
         <div class="intro-controls" role="group" aria-label="Intro controls">
@@ -249,7 +260,10 @@
         <section class="panel prediction-panel">
           <div class="section-title">
             <div><span class="section-icon icon-prediction">◎</span><div><h2>Call the over</h2><p>Predict the runs before the first ball</p></div></div>
-            <span id="prediction-over" class="over-tag">OVER 1</span>
+            <span class="prediction-lock-countdown">
+              <span id="prediction-over" class="over-tag">OVER 1</span>
+              <small id="prediction-countdown">Locks in 1 ball</small>
+            </span>
           </div>
           <div class="prediction-content">
             <div class="prediction-context">
@@ -405,7 +419,7 @@
     <div id="analytics-summary" class="analytics-summary" aria-label="Match analytics totals"></div>
     <div id="analytics-content" class="analytics-pane" aria-live="polite"></div>
   </dialog>
-  <script type="module" src="/cinematic-intro.js?v=13"></script>
-  <script src="/app.js?v=31" defer></script>
+  <script type="module" src="/cinematic-intro.js?v=16"></script>
+  <script src="/app.js?v=39" defer></script>
 </body>
 </html>
