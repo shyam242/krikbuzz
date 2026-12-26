@@ -4,6 +4,8 @@ Krikbuzz Live is a real-time cricket match centre built around an always-running
 
 **Live demo:** [krikbuzz-i1ul.onrender.com](https://krikbuzz-i1ul.onrender.com/)
 
+**Try the demo:** Click **Sign in → Test login**, or log in with email `test@gmail.com` and password `test123456`. This is a shared fan account for reviewing the demo.
+
 **Health check:** [`/api/health`](https://krikbuzz-i1ul.onrender.com/api/health)
 
 The matches are simulated, not sourced from a commercial live cricket data provider.
@@ -147,7 +149,7 @@ Push requires HTTPS or localhost, a supported browser and notification permissio
 
 | Role | How to log in |
 | --- | --- |
-| Fan | Select **Test login** in the sign-in dialog. The shared fan account is created on first use (`test@gmail.com` / `test123456`). |
+| Fan (public demo) | Open **Sign in** and click **Test login**, or enter email `test@gmail.com` and password `test123456`, then click **Sign in**. The Test login button creates the shared fan account on first use. |
 | Admin (local) | Use the `ADMIN_EMAIL` and `ADMIN_PASSWORD` configured in your local `.env`. |
 | Admin (deployed demo) | Add the dedicated reviewer account credentials before submission, using a restricted demo environment. Never publish personal or production credentials. |
 
