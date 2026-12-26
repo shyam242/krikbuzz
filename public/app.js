@@ -1,5 +1,6 @@
 (() => {
   const $ = selector => document.querySelector(selector);
+  const testLogin = { email: "test@gmail.com", password: "test123456" };
   const api = async (path, options = {}) => {
     const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
     if (state.token) headers.Authorization = `Bearer ${state.token}`;
@@ -2288,6 +2289,7 @@
     $("#auth-name").required = signup;
     $("#auth-password").autocomplete = signup ? "new-password" : "current-password";
     $("#auth-submit").textContent = signup ? "Create account" : "Sign in";
+    $("#test-login").hidden = signup;
     $("#auth-switch-copy").textContent = signup ? "Already in the stand?" : "New to the stand?";
     $("#auth-switch").textContent = signup ? "Sign in" : "Create an account";
     $("#auth-error").textContent = "";
@@ -2409,6 +2411,11 @@
   $("#auth-switch").addEventListener("click", () => {
     state.authMode = state.authMode === "login" ? "signup" : "login";
     updateAuthDialog();
+  });
+  $("#test-login").addEventListener("click", () => {
+    $("#auth-email").value = testLogin.email;
+    $("#auth-password").value = testLogin.password;
+    $("#auth-form").requestSubmit();
   });
   $("#auth-form").addEventListener("submit", async event => {
     event.preventDefault();

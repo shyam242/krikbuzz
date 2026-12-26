@@ -8,7 +8,7 @@ Krikbuzz Live is a simulated, real-time T20 match centre. The backend owns the m
 
 ## 1. Architecture overview
 
-The current application uses a single Node.js process with an Express custom server, a Next.js frontend, a WebSocket hub and a ball simulator. SQLite provides local persistent storage. Gemini is used for grounded questions, chat moderation and completed-innings or match summaries when configured.
+The current application uses a single Node.js process with an Express custom server, a Next.js frontend, a WebSocket hub and a ball simulator. SQLite provides local persistent storage. Groq is used for per-delivery commentary; Gemini is used for grounded questions, chat moderation and completed-innings or match summaries when configured.
 
 ```mermaid
 flowchart TD
@@ -20,6 +20,7 @@ flowchart TD
     Engine -->|Persist delivery| DB
     Engine -->|Broadcast stored delivery| WS
     API <-->|Grounded Q&A, moderation, summaries| AI[Gemini API]
+    Engine -->|Non-blocking delivery commentary| Groq[Groq API]
     Client <-->|Cache and offline reads| SW[Service worker]
     Engine -->|Wicket event| Push[Web Push]
     Push -->|Optional notification| SW
@@ -33,7 +34,8 @@ flowchart TD
 | Match engine | Applies cricket scoring rules, tracks innings, rotates strike and settles predictions |
 | WebSocket hub | Match-scoped live event delivery and sequence-based replay |
 | SQLite | Authoritative persistent store for delivery history and application records |
-| Gemini | Language-based features grounded in stored data; not the source of cricket statistics |
+| Gemini | Grounded questions, moderation and summaries; not the source of cricket statistics |
+| Groq | Per-delivery commentary generated from verified ball fields |
 | Service worker | App-shell and scorecard caching, offline access and supported push notifications |
 
 The current architecture is single-instance. The multi-instance design in Section 13 is a proposed extension, not a deployed feature.
@@ -49,6 +51,7 @@ The current architecture is single-instance. The multi-instance design in Sectio
 | SQLite | Durable local data without a separate database service | Concurrent writes and multi-instance operation become harder at scale |
 | JWT bearer tokens | Server-verified identity and role on protected API calls | Tokens need secure signing, storage and expiry; revocation is a separate concern |
 | Gemini API | Natural-language questions, moderation and concise summaries | External latency, availability, rate limits and model output uncertainty |
+| Groq API | Low-latency per-delivery commentary | External latency, availability, rate limits and model output uncertainty |
 | Three.js | Interactive glass impact and cursor-responsive landing-page visuals | GPU cost and browser compatibility, especially on mobile |
 | Service worker / Web Push | Offline scorecard, installability and wicket notifications | Requires browser support, permissions and appropriate cache invalidation |
 | Render | Straightforward hosted deployment | Cold starts and filesystem persistence depend on the hosting configuration |
@@ -228,6 +231,8 @@ In a distributed implementation, room registration plus synchronous replay is no
 
 The API returns a bearer token on successful signup or login. Roles are `fan` and `admin`. Signup does not accept a role supplied by the browser. Admin access is derived from the configured trusted server-side admin credentials and stored role.
 
+The sign-in dialog offers a public test-fan login. On the first valid test login, the server creates the shared `test@gmail.com` account with the `fan` role; it never overwrites an existing account or grants admin access. The shared credentials are intended only for demo use.
+
 ```mermaid
 flowchart TD
     Start[Signup or login] --> Verify[Server validates credentials]
@@ -254,7 +259,7 @@ flowchart TD
 | Delete chat message | No | No | Yes |
 | Simulate, pause/resume, set interval, restart | No | No | Yes |
 
-The API enforces authorization independently of whether the controls appear in the UI. Keep `JWT_SECRET`, `ADMIN_PASSWORD`, `GEMINI_API_KEY` and `VAPID_PRIVATE_KEY` out of source control and Git history. Demo reviewer credentials should be isolated from any personal or production accounts.
+The API enforces authorization independently of whether the controls appear in the UI. Keep `JWT_SECRET`, `ADMIN_PASSWORD`, `GEMINI_API_KEY`, `GROQ_API_KEY` and `VAPID_PRIVATE_KEY` out of source control and Git history. Demo reviewer credentials should be isolated from any personal or production accounts.
 
 ## 8. Prediction and leaderboard engine
 
@@ -309,11 +314,11 @@ The Q&A context includes the selected match state, innings scorecards, player fi
 | Ask the match | Grounded Q&A; optional Gemini response formatting | Local scorecard answers or refusal if data is unavailable |
 | Chat moderation | Local blocklist and Gemini when configured | Fail closed with HTTP 503 if configured moderation is unavailable |
 | Innings and match summaries | Three grounded highlights | Scorecard-derived three-point fallback |
-| Ball commentary | Deterministic delivery templates in `commentary-templates.js` | Template commentary stays available without external AI |
+| Ball commentary | Groq generates a grounded line asynchronously for every delivery | Template commentary stays available when Groq is unconfigured, cooling down, unavailable or returns invalid output |
 
-### Remaining mandatory requirement: per-ball AI commentary
+### Per-delivery commentary
 
-The brief calls for an AI-generated line on every ball, without delaying delivery. The existing documented template implementation is useful as fallback but does not fully meet that requirement. The following is the **proposed extension**:
+Each delivery is persisted and broadcast immediately with deterministic template commentary. When `GROQ_API_KEY` is configured, the server asynchronously requests one fact-grounded line from Groq, updates the commentary for the same delivery sequence and publishes a commentary event. Gemini remains responsible for Q&A, moderation and summaries.
 
 ```mermaid
 sequenceDiagram
@@ -321,22 +326,22 @@ sequenceDiagram
     participant D as SQLite
     participant W as WebSocket hub
     participant F as Fan browser
-    participant A as Async AI worker
+    participant G as Groq API
     S->>D: Persist ball and template commentary
     S->>W: Publish ball immediately
     W->>F: Update score and show template
-    S-->>A: Enqueue ball-data-only commentary job
-    A->>A: Request one line and validate facts
+    S-->>G: Request commentary using verified delivery facts
     alt Valid AI response
-        A->>D: Update commentary for the same seq
-        A->>W: Publish commentary update with ball seq
+        G-->>S: Return one commentary line
+        S->>D: Update commentary for the same seq
+        S->>W: Publish commentary update with ball seq
         W->>F: Replace template for matching ball
-    else Timeout or invalid output
-        Note over A,F: Existing template remains available
+    else Cooldown, timeout or invalid output
+        Note over S,F: Existing template remains available
     end
 ```
 
-The worker should use only the delivery fields, have a bounded queue and timeout, and avoid changing scoring statistics. Its commentary event should identify the existing ball sequence rather than consuming another ball sequence number. This design keeps the real-time broadcast independent of model availability.
+The commentary request does not block delivery persistence or broadcast. A per-process cooldown honors Groq's `Retry-After` header after rate limiting; a multi-instance deployment would need shared quota state or a bounded worker queue. Commentary updates identify the existing delivery sequence and never alter scoring statistics.
 
 ## 10. Chat moderation and security
 
@@ -417,7 +422,8 @@ flowchart TD
     Sim -->|Publish committed event| Redis
     Sim -->|AI job| Queue[Bounded worker queue]
     Queue --> A[AI workers]
-    A <-->|LLM requests| Gemini[Gemini API]
+    A <-->|Questions, moderation, summaries| Gemini[Gemini API]
+    A <-->|Ball commentary| Groq[Groq API]
     A -->|Persist validated commentary| PG
     A -->|Publish commentary update| Redis
 ```
@@ -471,7 +477,7 @@ This list defines verification targets rather than claiming each test is present
 ## 15. Known limitations and next steps
 
 1. The current deployment is single-instance; Redis Pub/Sub across two instances is proposed, not implemented.
-2. Per-ball commentary currently uses templates. Asynchronous LLM commentary with a template fallback remains necessary to fully satisfy M6.
+2. Per-delivery Groq commentary runs asynchronously in the server process; the template remains the fallback. Rate limiting is process-local and should be shared or queued in a multi-instance deployment.
 3. The SQLite database must be on persistent storage for replay to survive a Render redeploy. The deployed disk configuration has not been independently verified.
 4. A slow-consumer skip needs explicit recovery to preserve the no-missed-ball guarantee for that client.
 5. The 50-client test demonstrates reported demo-scale behavior, not validated 100,000-fan capacity. Larger-scale testing is still required.

@@ -9,6 +9,7 @@ const createCommentary = require("../commentary-templates");
 process.env.ADMIN_EMAIL = "admin@example.test";
 process.env.ADMIN_PASSWORD = "correct-horse-admin-44";
 process.env.GEMINI_API_KEY = "";
+process.env.GROQ_API_KEY = "";
 const { createApplication } = require("../server");
 const WebSocket = require("ws");
 
@@ -407,6 +408,45 @@ test("configured admin credentials grant admin access only as a matching pair", 
       await new Promise(resolve => authApplication.server.close(resolve));
     }
     authApplication.close();
+  }
+});
+
+test("test login provisions one shared fan account only for the exact credentials", async () => {
+  const testLoginApplication = createApplication({ dbPath: ":memory:", startSimulator: false });
+  try {
+    await new Promise(resolve => testLoginApplication.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${testLoginApplication.server.address().port}/api/auth/login`;
+    const login = async password => {
+      const response = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "test@gmail.com", password })
+      });
+      return { response, body: await response.json() };
+    };
+    const incorrect = await login("wrong-password");
+    assert.equal(incorrect.response.status, 401);
+    assert.equal(
+      testLoginApplication.db.prepare("SELECT COUNT(*) AS count FROM users").get().count,
+      0
+    );
+
+    const firstLogin = await login("test123456");
+    assert.equal(firstLogin.response.status, 200);
+    assert.equal(firstLogin.body.user.email, "test@gmail.com");
+    assert.equal(firstLogin.body.user.role, "fan");
+    const secondLogin = await login("test123456");
+    assert.equal(secondLogin.response.status, 200);
+    assert.equal(secondLogin.body.user.id, firstLogin.body.user.id);
+    assert.equal(
+      testLoginApplication.db.prepare("SELECT COUNT(*) AS count FROM users").get().count,
+      1
+    );
+  } finally {
+    if (testLoginApplication.server.listening) {
+      await new Promise(resolve => testLoginApplication.server.close(resolve));
+    }
+    testLoginApplication.close();
   }
 });
 
@@ -1115,80 +1155,92 @@ test("Ask the match answers open-ended questions from the full innings context",
   }
 });
 
-test("Gemini replaces commentary for every delivery, including wides", async () => {
+test("Groq replaces commentary for every delivery while other AI features remain on Gemini", async () => {
   let calls = 0;
+  let geminiCalls = 0;
   const prompts = [];
-  const geminiApplication = createApplication({
+  const groqApplication = createApplication({
     dbPath: ":memory:",
     startSimulator: false,
-    geminiApiKey: "test-key",
-    geminiFetch: async (_url, options) => {
+    geminiApiKey: "test-gemini-key",
+    geminiFetch: async () => {
+      geminiCalls++;
+      throw new Error("Gemini must not be used for ball commentary");
+    },
+    groqApiKey: "test-groq-key",
+    groqFetch: async (url, options) => {
       calls++;
-      prompts.push(JSON.parse(options.body).contents[0].parts[0].text);
+      assert.equal(url, "https://api.groq.com/openai/v1/chat/completions");
+      assert.equal(options.headers.Authorization, "Bearer test-groq-key");
+      const request = JSON.parse(options.body);
+      assert.equal(request.model, "openai/gpt-oss-20b");
+      assert.equal(request.max_completion_tokens, 96);
+      prompts.push(request.messages[0].content);
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: "AI generated delivery commentary." }] } }]
+        choices: [{ message: { content: "AI generated delivery commentary." } }]
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     },
     random: () => 0
   });
   try {
-    const wide = geminiApplication.deliverBall("demo");
+    const wide = groqApplication.deliverBall("demo");
     assert.equal(wide.isLegal, false);
     assert.match(wide.commentary, /wide/i);
     assert.equal(calls, 1);
-    const legalBall = geminiApplication.deliverBall("demo", 6);
+    const legalBall = groqApplication.deliverBall("demo", 6);
     assert.match(legalBall.commentary, /Rohit Sharma/);
-    for (let ball = 0; ball < 5; ball++) geminiApplication.deliverBall("demo", 0);
+    for (let ball = 0; ball < 5; ball++) groqApplication.deliverBall("demo", 0);
     assert.equal(calls, 7);
+    assert.equal(geminiCalls, 0);
     assert.match(prompts[0], /extraType.*wide/);
     assert.match(prompts[1], /Rohit Sharma/);
     assert.match(prompts[0], /Mitchell Starc/);
 
     for (let attempt = 0; attempt < 20; attempt++) {
-      const aiCommentaryCount = geminiApplication.db
+      const aiCommentaryCount = groqApplication.db
         .prepare("SELECT COUNT(*) AS count FROM balls WHERE commentary = ?")
         .get("AI generated delivery commentary.").count;
       if (aiCommentaryCount === 7) break;
       await new Promise(resolve => setImmediate(resolve));
     }
-    const comments = geminiApplication.db
+    const comments = groqApplication.db
       .prepare("SELECT over, ball, commentary FROM balls ORDER BY seq").all();
     assert.ok(comments.every(ball => ball.commentary === "AI generated delivery commentary."));
   } finally {
-    geminiApplication.close();
+    groqApplication.close();
   }
 });
 
-test("Gemini cooldown keeps deterministic template commentary", async () => {
+test("Groq cooldown keeps deterministic template commentary", async () => {
   let calls = 0;
-  const geminiApplication = createApplication({
+  const groqApplication = createApplication({
     dbPath: ":memory:",
     startSimulator: false,
-    geminiApiKey: "test-key",
+    groqApiKey: "test-groq-key",
     now: () => 100000,
-    geminiFetch: async () => {
+    groqFetch: async () => {
       calls++;
       return new Response(JSON.stringify({ error: { message: "Please retry in 45s" } }), {
         status: 429,
-        headers: { "Content-Type": "application/json" }
+        headers: { "Content-Type": "application/json", "retry-after": "45" }
       });
     }
   });
   try {
-    const firstBall = geminiApplication.deliverBall("demo", 4);
+    const firstBall = groqApplication.deliverBall("demo", 4);
     assert.match(firstBall.commentary, /Rohit Sharma/);
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(calls, 1);
 
-    const duringCooldown = geminiApplication.deliverBall("demo", 2);
+    const duringCooldown = groqApplication.deliverBall("demo", 2);
     assert.match(duringCooldown.commentary, /Rohit Sharma/);
     assert.equal(calls, 1);
-    const storedCommentary = geminiApplication.db.prepare(
+    const storedCommentary = groqApplication.db.prepare(
       "SELECT commentary FROM balls WHERE seq = ?"
     ).get(firstBall.seq).commentary;
     assert.match(storedCommentary, /Rohit Sharma/);
   } finally {
-    geminiApplication.close();
+    groqApplication.close();
   }
 });
 
@@ -1263,11 +1315,6 @@ test("completed innings and match summaries contain three AI points", async () =
     geminiFetch: async (_url, options) => {
       const request = JSON.parse(options.body);
       const generationConfig = request.generationConfig;
-      if (generationConfig.maxOutputTokens !== 512) {
-        return new Response(JSON.stringify({
-          candidates: [{ content: { parts: [{ text: "AI delivery commentary." }] } }]
-        }), { status: 200, headers: { "Content-Type": "application/json" } });
-      }
       summaryCalls++;
       assert.equal(generationConfig.maxOutputTokens, 512);
       assert.equal(generationConfig.responseMimeType, "application/json");

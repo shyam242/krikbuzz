@@ -67,7 +67,7 @@ Admins can start or pause the simulator, change its interval, generate a specifi
 | Real-time | WebSocket (`/ws`) |
 | Storage | SQLite |
 | Authentication | JWT bearer tokens |
-| AI | Google Gemini API, local commentary templates and grounded fallback answers |
+| AI | Groq for ball commentary, Google Gemini for other AI features, and local commentary templates as fallback |
 | Animation | Three.js, scroll-driven video |
 | Offline and notifications | Service worker, Web Push, VAPID |
 | Hosting | Render |
@@ -109,8 +109,10 @@ Use the checked-in `.env.example` as the source of truth. The values below descr
 | `JWT_SECRET` | Strong signing secret for authentication tokens |
 | `ADMIN_EMAIL` | Configured admin login email |
 | `ADMIN_PASSWORD` | Configured admin password |
-| `GEMINI_API_KEY` | Enables Gemini-backed commentary, moderation, summaries and Q&A |
+| `GEMINI_API_KEY` | Enables Gemini-backed moderation, summaries and Q&A |
 | `GEMINI_MODEL` | Optional Gemini model override |
+| `GROQ_API_KEY` | Enables Groq-generated ball commentary |
+| `GROQ_MODEL` | Optional Groq model override (default `openai/gpt-oss-20b`) |
 | `DATABASE_PATH` | Optional SQLite database path |
 | `SIMULATOR_INTERVAL_MS` | Delivery interval (default 2500; maximum 3000 ms) |
 | `VAPID_PUBLIC_KEY` | Public key for Web Push |
@@ -129,7 +131,7 @@ Push requires HTTPS or localhost, a supported browser and notification permissio
 
 | Role | How to log in |
 | --- | --- |
-| Fan | Sign up from the website with a test email, name and password. |
+| Fan | Select **Test login** in the sign-in dialog. The shared fan account is created on first use (`test@gmail.com` / `test123456`). |
 | Admin (local) | Use the `ADMIN_EMAIL` and `ADMIN_PASSWORD` configured in your local `.env`. |
 | Admin (deployed demo) | Add the dedicated reviewer account credentials before submission, using a restricted demo environment. Never publish personal or production credentials. |
 
@@ -272,13 +274,13 @@ The application separates the authoritative match state from language generation
 
 | Task | Implementation |
 | --- | --- |
-| Ball commentary | Gemini generates commentary for every delivery when configured; deterministic templates remain the immediate fallback, including during Gemini cooldown. |
+| Ball commentary | Groq generates commentary for every delivery when configured; deterministic templates remain the immediate fallback during Groq cooldown or failure. |
 | Match questions | Verified scorecards, lineups, player figures and delivery history are used as context. Numeric claims outside that context are rejected. Unsupported questions receive an unavailable-data response. |
 | Chat moderation | Local filtering, followed by Gemini when configured; unchecked messages are not broadcast if configured AI moderation fails. |
 | Innings and match summaries | Gemini produces three highlights; scorecard-derived summaries are used if the model is unavailable or returns invalid output. |
 | Landing page film | AI-assisted video creation, with scroll timing and Three.js effects integrated into the frontend. |
 
-Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. AI commentary uses only the verified delivery facts; the template is broadcast immediately and remains if Gemini is unavailable, cooling down, or produces invalid output.
+Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for AI. Groq commentary uses only verified delivery facts; the template is broadcast immediately and remains if Groq is unavailable, cooling down, or produces invalid output. Gemini continues to handle chat moderation, summaries and Q&A.
 
 ## Feature status
 
@@ -291,7 +293,7 @@ The status below reflects the documented implementation. It is not an independen
 | M3 — WebSocket fan-out and ordered reconnection replay | Implemented; 50-client benchmark reported below |
 | M4 — Prediction locking, scoring and leaderboard | Implemented |
 | M5 — Real-time chat, rate limit and AI moderation | Implemented; requires valid Gemini configuration for AI moderation |
-| M6 — AI match Q&A and ball commentary | Grounded AI Q&A implemented; AI commentary is generated for every delivery when Gemini is configured, with template fallback during cooldown |
+| M6 — AI match Q&A and ball commentary | Grounded Gemini Q&A and Groq commentary for every delivery; template fallback during Groq cooldown |
 | M7 — Responsive UI and product quality | Responsive UI and reduced-motion support; verify loading, error and accessibility states before submission |
 | G1 — Redis pub/sub across two WebSocket instances | Not implemented; proposed scale-out path |
 | G2 — AI innings summary | Implemented with grounded fallback |

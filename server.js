@@ -20,8 +20,12 @@ const GEMINI_API_KEY = dotenvResult.parsed
   ? ""
   : (process.env.GEMINI_API_KEY || "");
 const GEMINI_MODEL = process.env.GEMINI_MODEL || "gemini-3.1-flash-lite";
+const GROQ_API_KEY = process.env.GROQ_API_KEY || "";
+const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || "";
+const TEST_LOGIN_EMAIL = "test@gmail.com";
+const TEST_LOGIN_PASSWORD = "test123456";
 const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || "";
 const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || "";
 const VAPID_SUBJECT = process.env.VAPID_SUBJECT || "mailto:admin@example.com";
@@ -112,6 +116,9 @@ function createApplication(options = {}) {
   const geminiApiKey = options.geminiApiKey ?? GEMINI_API_KEY;
   const geminiModel = options.geminiModel || GEMINI_MODEL;
   const geminiFetch = options.geminiFetch || fetch;
+  const groqApiKey = options.groqApiKey ?? GROQ_API_KEY;
+  const groqModel = options.groqModel || GROQ_MODEL;
+  const groqFetch = options.groqFetch || fetch;
   const vapidPublicKey = options.vapidPublicKey ?? VAPID_PUBLIC_KEY;
   const vapidPrivateKey = options.vapidPrivateKey ?? VAPID_PRIVATE_KEY;
   const vapidSubject = options.vapidSubject || VAPID_SUBJECT;
@@ -280,6 +287,8 @@ function createApplication(options = {}) {
   let geminiDisabled = false;
   let geminiSummaryTimeoutLogged = false;
   let geminiRetryAt = 0;
+  let groqDisabled = false;
+  let groqRetryAt = 0;
   const statements = {
     match: db.prepare("SELECT * FROM matches WHERE id = ?"),
     latestBalls: db.prepare("SELECT * FROM balls WHERE match_id = ? ORDER BY seq DESC LIMIT ?"),
@@ -546,8 +555,51 @@ function createApplication(options = {}) {
     return result.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim() || null;
   }
 
+  async function groq(prompt, timeoutMs = 8000, maxOutputTokens = 96) {
+    if (!groqApiKey || groqDisabled || now() < groqRetryAt) return null;
+    let response;
+    try {
+      response = await groqFetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${groqApiKey}`
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+        body: JSON.stringify({
+          model: groqModel,
+          messages: [{ role: "user", content: prompt }],
+          temperature: 0.2,
+          max_completion_tokens: maxOutputTokens
+        })
+      });
+    } catch (error) {
+      groqRetryAt = Math.max(groqRetryAt, now() + 30000);
+      throw error;
+    }
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      let detail = result?.error?.message || response.statusText || "Unknown Groq API error";
+      if (groqApiKey) detail = detail.split(groqApiKey).join("[redacted]");
+      if ([400, 401, 403, 404].includes(response.status)) groqDisabled = true;
+      else if (response.status === 429) {
+        const retryAfter = Number(response.headers.get("retry-after"));
+        const retryMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? retryAfter * 1000
+          : 60000;
+        groqRetryAt = Math.max(groqRetryAt, now() + Math.min(retryMs, 300000));
+      } else {
+        groqRetryAt = Math.max(groqRetryAt, now() + 30000);
+      }
+      throw new Error(`Groq returned HTTP ${response.status}: ${detail}`);
+    }
+    const result = await response.json();
+    const text = result.choices?.[0]?.message?.content;
+    return typeof text === "string" ? text.trim() || null : null;
+  }
+
   async function generateDeliveryCommentary(ball) {
-    if (!geminiApiKey) return;
+    if (!groqApiKey) return;
     const facts = {
       over: ball.over,
       ball: ball.ball,
@@ -559,7 +611,7 @@ function createApplication(options = {}) {
       isWicket: ball.isWicket
     };
     try {
-      const generated = await gemini(
+      const generated = await groq(
         `Write one concise, natural cricket commentary sentence for this delivery using only the verified JSON facts. Mention the batter and bowler, accurately describe the result, and make a wide or no-ball clear when applicable. Do not invent shots, fielding actions, conditions, scores, or other details. Return only the sentence. Facts: ${JSON.stringify(facts)}`,
         8000,
         96
@@ -572,13 +624,13 @@ function createApplication(options = {}) {
       const numbersAreGrounded = [...commentary.matchAll(/\d+(?:\.\d+)?/g)]
         .every(match => allowedNumbers.has(match[0]));
       if (!commentary || commentary.length > 240 || /[\r\n]/.test(commentary) || !numbersAreGrounded) {
-        console.warn("Gemini ball commentary was invalid; keeping template commentary.");
+        console.warn("Groq ball commentary was invalid; keeping template commentary.");
         return;
       }
       db.prepare("UPDATE balls SET commentary = ? WHERE seq = ?").run(commentary, ball.seq);
       sendToMatch(ball.matchId, { type: "commentary", seq: ball.seq, text: commentary });
     } catch (error) {
-      console.error("Gemini ball commentary failed:", error.message);
+      console.error("Groq ball commentary failed:", error.message);
     }
   }
 
@@ -988,6 +1040,17 @@ function createApplication(options = {}) {
         return res.status(400).json({ error: "Email and password are required" });
       }
       const normalizedEmail = email.trim().toLowerCase();
+      const isTestLogin = normalizedEmail === TEST_LOGIN_EMAIL && password === TEST_LOGIN_PASSWORD;
+      if (isTestLogin && ADMIN_EMAIL === TEST_LOGIN_EMAIL && ADMIN_PASSWORD === TEST_LOGIN_PASSWORD) {
+        return res.status(409).json({ error: "Test login cannot use the configured admin credentials" });
+      }
+      if (isTestLogin && !db.prepare("SELECT id FROM users WHERE email = ?").get(TEST_LOGIN_EMAIL)) {
+        const passwordHash = await bcrypt.hash(TEST_LOGIN_PASSWORD, 12);
+        db.prepare(`
+          INSERT OR IGNORE INTO users (email, name, password_hash, role)
+          VALUES (?, 'Test Fan', ?, 'fan')
+        `).run(TEST_LOGIN_EMAIL, passwordHash);
+      }
       if (ADMIN_EMAIL && ADMIN_PASSWORD &&
           normalizedEmail === ADMIN_EMAIL && password === ADMIN_PASSWORD) {
         const adminRow = db.prepare("SELECT password_hash, role FROM users WHERE email = ?").get(ADMIN_EMAIL);
@@ -1014,6 +1077,9 @@ function createApplication(options = {}) {
       const row = db.prepare("SELECT * FROM users WHERE email = ?").get(normalizedEmail);
       if (!row || !(await bcrypt.compare(password, row.password_hash))) {
         return res.status(401).json({ error: "Invalid email or password" });
+      }
+      if (isTestLogin && row.role !== "fan") {
+        return res.status(409).json({ error: "The test account is reserved for fan access" });
       }
       const user = { id: row.id, email: row.email, name: row.name, role: row.role };
       return res.json({ token: tokenFor(user), user });
