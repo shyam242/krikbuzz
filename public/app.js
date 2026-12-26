@@ -2552,7 +2552,7 @@
   }
 
   if ("serviceWorker" in navigator) {
-    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=99").then(registration => {
+    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=100").then(registration => {
       state.serviceWorkerRegistration = registration;
       refreshWicketAlertButton();
       return registration;

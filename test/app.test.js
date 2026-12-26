@@ -528,9 +528,9 @@ test("the cinematic story serves its local animation modules and source clip", a
   const threeModule = await responses[5].text();
   assert.match(threeModule, /three\.core\.js/);
   const html = await (await fetch(baseUrl)).text();
-  assert.match(html, /styles\.css\?v=75/);
+  assert.match(html, /styles\.css\?v=76/);
   assert.match(html, /cinematic-intro\.js\?v=19/);
-  assert.match(html, /app\.js\?v=44/);
+  assert.match(html, /app\.js\?v=45/);
   assert.match(html, /id="share-score"/);
   assert.match(html, /id="squad-dialog"/);
   assert.match(html, /id="profile-dialog"/);
@@ -544,7 +544,7 @@ test("the cinematic story serves its local animation modules and source clip", a
   assert.match(html, /class="cinematic-title-word">(?:<span class="cinematic-title-letter">[A-Z]<\/span>){8}<\/span>/);
   assert.doesNotMatch(html, /cinematic-title-mark/);
   const cinematicIntro = await responses[0].text();
-  const appScript = await (await fetch(`${baseUrl}/app.js?v=44`)).text();
+  const appScript = await (await fetch(`${baseUrl}/app.js?v=45`)).text();
   assert.match(appScript, /https:\/\/krikbuzz-i1ul\.onrender\.com/);
   assert.match(appScript, /Run scoring wheel/);
   assert.match(appScript, /Radial run scoring chart/);
@@ -598,7 +598,7 @@ test("the service worker does not cache the Next.js homepage as a legacy static 
   assert.match(appScript, /function setupStickyScoreboard\(\)/);
   assert.match(appScript, /function animateScoreEvent\(ball\)/);
   assert.match(appScript, /ball-row--wicket/);
-  assert.match(appScript, /serviceWorker\.register\("\/sw\.js\?v=99"\)/);
+  assert.match(appScript, /serviceWorker\.register\("\/sw\.js\?v=100"\)/);
   assert.match(html, /poster="\/videos\/cinematic-poster\.webp"/);
   assert.match(html, /src="\/videos\/cricket-intro-mobile\.mp4" media=/);
   assert.match(html, /src="\/videos\/cricket-intro-desktop\.mp4"/);

@@ -1,4 +1,4 @@
-const STATIC_CACHE = "krikbuzz-static-v99";
+const STATIC_CACHE = "krikbuzz-static-v100";
 const SCORECARD_CACHE = "krikbuzz-scorecards-v1";
 const STATIC_ASSETS = [
   "/styles.css",
