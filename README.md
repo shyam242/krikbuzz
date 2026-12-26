@@ -153,6 +153,10 @@ Push requires HTTPS or localhost, a supported browser and notification permissio
 | Admin (local) | Use the `ADMIN_EMAIL` and `ADMIN_PASSWORD` configured in your local `.env`. |
 | Admin (deployed demo) | Add the dedicated reviewer account credentials before submission, using a restricted demo environment. Never publish personal or production credentials. |
 
+<p align="center">
+  <img src="docs/screenshots/test-login.webp" alt="Krikbuzz sign-in dialog showing the Test login button" width="420" />
+</p>
+
 The server determines the account role; signup does not accept a client-supplied role.
 
 ## API reference
