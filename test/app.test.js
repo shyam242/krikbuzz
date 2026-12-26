@@ -450,6 +450,52 @@ test("test login provisions one shared fan account only for the exact credential
   }
 });
 
+test("protected requests reject tokens for users no longer in the database", async () => {
+  const staleSessionApplication = createApplication({
+    dbPath: ":memory:",
+    startSimulator: false,
+    geminiApiKey: ""
+  });
+  try {
+    await new Promise(resolve => staleSessionApplication.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${staleSessionApplication.server.address().port}`;
+    const signupResponse = await fetch(`${url}/api/auth/signup`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        email: "stale-session@example.test",
+        password: "stale-session-password",
+        name: "Stale Session"
+      })
+    });
+    const { token, user } = await signupResponse.json();
+    assert.equal(signupResponse.status, 201);
+    staleSessionApplication.db.prepare("DELETE FROM users WHERE id = ?").run(user.id);
+
+    const chatResponse = await fetch(`${url}/api/matches/demo/chat`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify({ text: "Hello from an old session" })
+    });
+    assert.equal(chatResponse.status, 401);
+    assert.deepEqual(await chatResponse.json(), {
+      error: "Account no longer exists. Please sign in again."
+    });
+    assert.equal(
+      staleSessionApplication.db.prepare("SELECT COUNT(*) AS count FROM chat_messages").get().count,
+      0
+    );
+  } finally {
+    if (staleSessionApplication.server.listening) {
+      await new Promise(resolve => staleSessionApplication.server.close(resolve));
+    }
+    staleSessionApplication.close();
+  }
+});
+
 test("the cinematic story serves its local animation modules and source clip", async () => {
   const paths = [
     "/cinematic-intro.js",

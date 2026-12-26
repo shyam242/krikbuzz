@@ -950,12 +950,19 @@ function createApplication(options = {}) {
     const header = req.get("authorization") || "";
     const token = header.startsWith("Bearer ") ? header.slice(7) : "";
     if (!token) return res.status(401).json({ error: "Authentication required" });
+    let payload;
     try {
-      req.user = jwt.verify(token, JWT_SECRET);
-      next();
+      payload = jwt.verify(token, JWT_SECRET);
     } catch {
       return res.status(401).json({ error: "Invalid or expired token" });
     }
+    if (typeof payload !== "object" || payload === null || !Number.isSafeInteger(payload.id)) {
+      return res.status(401).json({ error: "Invalid or expired token" });
+    }
+    const user = db.prepare("SELECT id, email, name, role FROM users WHERE id = ?").get(payload.id);
+    if (!user) return res.status(401).json({ error: "Account no longer exists. Please sign in again." });
+    req.user = user;
+    next();
   }
 
   function adminRequired(req, res, next) {
