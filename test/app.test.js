@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const Database = require("better-sqlite3");
 const createCommentary = require("../commentary-templates");
 
 process.env.ADMIN_EMAIL = "admin@example.test";
@@ -88,6 +89,60 @@ test("the scorecard API snapshots the current cycle and the match-wide replay se
   }
 });
 
+test("match lists include playing XIs and a user's prediction profile stats", async () => {
+  const profileApplication = createApplication({ dbPath: ":memory:", startSimulator: false });
+  try {
+    await new Promise(resolve => profileApplication.server.listen(0, "127.0.0.1", resolve));
+    const url = `http://127.0.0.1:${profileApplication.server.address().port}`;
+    const signUp = async (email, name) => {
+      const response = await fetch(`${url}/api/auth/signup`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, name, password: "correct-horse-22" })
+      });
+      return response.json();
+    };
+    const [alice, bob] = await Promise.all([
+      signUp("alice@example.test", "Alice Fan"),
+      signUp("bob@example.test", "Bob Fan")
+    ]);
+    const matches = await (await fetch(`${url}/api/matches`)).json();
+    assert.equal(matches.matches[0].homePlayers.length, 11);
+    assert.equal(matches.matches[0].awayPlayers.length, 11);
+    assert.equal(matches.matches[0].venue, "Narendra Modi Stadium, Ahmedabad");
+    assert.equal(matches.matches[0].oversPerSide, 20);
+    assert.deepEqual(matches.matches.map(match => match.venue), [
+      "Narendra Modi Stadium, Ahmedabad",
+      "Lord's Cricket Ground, London",
+      "Eden Park, Auckland",
+      "R. Premadasa Stadium, Colombo"
+    ]);
+
+    const aliceId = profileApplication.db.prepare("SELECT id FROM users WHERE email = ?")
+      .get("alice@example.test").id;
+    const bobId = profileApplication.db.prepare("SELECT id FROM users WHERE email = ?")
+      .get("bob@example.test").id;
+    const insertPrediction = profileApplication.db.prepare(`
+      INSERT INTO predictions (match_id, cycle, user_id, innings, over, bucket, points, scored)
+      VALUES ('demo', 1, ?, ?, ?, '6-10', ?, 1)
+    `);
+    insertPrediction.run(aliceId, 1, 1, 10);
+    insertPrediction.run(aliceId, 2, 1, 3);
+    insertPrediction.run(bobId, 1, 1, 13);
+
+    const response = await fetch(`${url}/api/matches/demo/predictions/mine`, {
+      headers: { Authorization: `Bearer ${alice.token}` }
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).stats, { points: 13, exact: 1, rank: 1 });
+  } finally {
+    if (profileApplication.server.listening) {
+      await new Promise(resolve => profileApplication.server.close(resolve));
+    }
+    profileApplication.close();
+  }
+});
+
 test("the crease shows active batters and simulator odd runs rotate the strike", async () => {
   const outcomes = [0.4, 0.75, 0.4];
   const creaseApplication = createApplication({
@@ -163,16 +218,32 @@ test("push subscriptions are validated and wickets are sent without blocking the
     const subscribed = await fetch(`${url}/api/push/subscribe`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ subscription })
+      body: JSON.stringify({ subscription, matchId: "demo" })
     });
     assert.equal(subscribed.status, 201);
+    pushApplication.db.prepare("UPDATE matches SET status = 'live' WHERE id = 'demo-eng-sa'").run();
+    pushApplication.deliverBall("demo-eng-sa", "W");
+    assert.equal(deliveries.length, 0);
+
     assert.equal(pushApplication.deliverBall("demo", "W").isWicket, true);
     assert.equal(deliveries.length, 1);
     assert.equal(deliveries[0].payload.matchId, "demo");
     assert.match(deliveries[0].payload.body, /Rohit Sharma dismissed · 0\/1/);
 
-    staleSubscription = true;
+    const switched = await fetch(`${url}/api/push/subscribe`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ subscription, matchId: "demo-eng-sa" })
+    });
+    assert.equal(switched.status, 201);
     pushApplication.deliverBall("demo", "W");
+    assert.equal(deliveries.length, 1);
+    pushApplication.deliverBall("demo-eng-sa", "W");
+    assert.equal(deliveries.length, 2);
+    assert.equal(deliveries[1].payload.matchId, "demo-eng-sa");
+
+    staleSubscription = true;
+    pushApplication.deliverBall("demo-eng-sa", "W");
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(pushApplication.db.prepare("SELECT COUNT(*) AS count FROM push_subscriptions").get().count, 0);
 
@@ -187,6 +258,32 @@ test("push subscriptions are validated and wickets are sent without blocking the
       await new Promise(resolve => pushApplication.server.close(resolve));
     }
     pushApplication.close();
+  }
+});
+
+test("existing push subscriptions migrate without receiving every match", () => {
+  const dbPath = path.join(os.tmpdir(), `krikbuzz-push-migration-${process.pid}.db`);
+  const legacyDb = new Database(dbPath);
+  legacyDb.exec(`
+    CREATE TABLE push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      subscription_json TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    INSERT INTO push_subscriptions (endpoint, subscription_json)
+    VALUES ('https://fcm.googleapis.com/fcm/send/legacy', '{}');
+  `);
+  legacyDb.close();
+
+  const migratedApplication = createApplication({ dbPath, startSimulator: false });
+  try {
+    const subscription = migratedApplication.db.prepare(
+      "SELECT match_id FROM push_subscriptions WHERE endpoint = ?"
+    ).get("https://fcm.googleapis.com/fcm/send/legacy");
+    assert.deepEqual(subscription, { match_id: null });
+  } finally {
+    migratedApplication.close();
+    for (const suffix of ["", "-shm", "-wal"]) fs.rmSync(`${dbPath}${suffix}`, { force: true });
   }
 });
 
@@ -325,6 +422,9 @@ test("the cinematic story serves its local animation modules and source clip", a
     "/vendor/gsap/index.js",
     "/vendor/gsap/ScrollTrigger.js",
     "/videos/cricket-intro.mp4",
+    "/videos/cricket-intro-desktop.mp4",
+    "/videos/cricket-intro-mobile.mp4",
+    "/videos/cinematic-poster.webp",
     "/cinematic-audio.js",
     "/videos/cricket-intro-audio.mp3"
   ];
@@ -335,28 +435,54 @@ test("the cinematic story serves its local animation modules and source clip", a
   assert.match(responses[5].headers.get("content-type"), /javascript/);
   assert.match(responses[7].headers.get("content-type"), /javascript/);
   assert.match(responses[9].headers.get("content-type"), /video\/mp4/);
-  assert.match(responses[11].headers.get("content-type"), /audio\/mpeg/);
+  assert.match(responses[10].headers.get("content-type"), /video\/mp4/);
+  assert.match(responses[11].headers.get("content-type"), /video\/mp4/);
+  assert.match(responses[12].headers.get("content-type"), /image\/webp/);
+  assert.match(responses[14].headers.get("content-type"), /audio\/mpeg/);
   const threeModule = await responses[5].text();
   assert.match(threeModule, /three\.core\.js/);
   const html = await (await fetch(baseUrl)).text();
-  assert.match(html, /styles\.css\?v=70/);
-  assert.match(html, /cinematic-intro\.js\?v=16/);
-  assert.match(html, /app\.js\?v=39/);
+  assert.match(html, /styles\.css\?v=75/);
+  assert.match(html, /cinematic-intro\.js\?v=19/);
+  assert.match(html, /app\.js\?v=44/);
+  assert.match(html, /id="share-score"/);
+  assert.match(html, /id="squad-dialog"/);
+  assert.match(html, /id="profile-dialog"/);
+  assert.match(html, /id="stream-sidebar-content"/);
+  assert.doesNotMatch(html, /Did you know\?/);
+  assert.ok(html.indexOf('id="striker-mark"') < html.indexOf('id="batter-one-name"'));
   assert.match(html, /<video id="cinematic-video"[^>]*preload="auto"/);
   assert.match(html, /src="\/videos\/cricket-intro\.mp4"/);
   assert.match(html, /src="\/videos\/cricket-intro-audio\.mp3"/);
   assert.match(html, /class="cinematic-title"/);
   assert.match(html, /class="cinematic-title-word">(?:<span class="cinematic-title-letter">[A-Z]<\/span>){8}<\/span>/);
   assert.doesNotMatch(html, /cinematic-title-mark/);
-  assert.match(await responses[0].text(), /updateTitleLetters\(\)/);
+  const cinematicIntro = await responses[0].text();
+  const appScript = await (await fetch(`${baseUrl}/app.js?v=44`)).text();
+  assert.match(appScript, /https:\/\/krikbuzz-i1ul\.onrender\.com/);
+  assert.match(appScript, /Run scoring wheel/);
+  assert.match(appScript, /Radial run scoring chart/);
+  assert.match(appScript, /class: "run-wheel-marker"/);
+  assert.match(appScript, /scoring-trend-filters/);
+  assert.doesNotMatch(appScript, /function renderLiveMetrics/);
+  assert.match(cinematicIntro, /updateTitleLetters\(\)/);
+  assert.match(cinematicIntro, /cinematic-config\.js\?v=19/);
+  assert.match(cinematicIntro, /glassLoadProgress/);
+  assert.match(cinematicIntro, /glassActivationProgress/);
+  assert.match(cinematicIntro, /glass-fracture\.js\?v=19/);
+  assert.match(cinematicIntro, /scrub: 0\.2/);
   assert.match(html, /class="cinematic-beat"/);
   assert.match(html, /id="intro-sound"[^>]*aria-pressed="false"/);
   assert.doesNotMatch(html, /<video[^>]*\bautoplay\b/);
-  assert.match(await responses[10].text(), /class CinematicAudio/);
+  assert.match(await responses[13].text(), /class CinematicAudio/);
   assert.match(await responses[2].text(), /video\.seeking/);
+  const layout = fs.readFileSync(path.join(__dirname, "..", "app", "layout.jsx"), "utf8");
+  assert.match(layout, /cinematic-poster\.webp/);
+  assert.match(layout, /cinematic-intro\.js\?v=19/);
   const styles = await (await fetch(`${baseUrl}/styles.css`)).text();
   assert.match(styles, /font: "Mona Sans Variable"/);
   assert.match(styles, /\.cinematic-title-letter\s*\{[^}]*-webkit-background-clip:\s*text/);
+  assert.match(styles, /\.strike-indicator:not\(\[hidden\]\)\s*\{[^}]*position:\s*static/);
 });
 
 test("the service worker does not cache the Next.js homepage as a legacy static shell", async () => {
@@ -386,7 +512,20 @@ test("the service worker does not cache the Next.js homepage as a legacy static 
   assert.match(appScript, /function setupStickyScoreboard\(\)/);
   assert.match(appScript, /function animateScoreEvent\(ball\)/);
   assert.match(appScript, /ball-row--wicket/);
-  assert.match(appScript, /serviceWorker\.register\("\/sw\.js\?v=95"\)/);
+  assert.match(appScript, /serviceWorker\.register\("\/sw\.js\?v=99"\)/);
+  assert.match(html, /poster="\/videos\/cinematic-poster\.webp"/);
+  assert.match(html, /src="\/videos\/cricket-intro-mobile\.mp4" media=/);
+  assert.match(html, /src="\/videos\/cricket-intro-desktop\.mp4"/);
+  const introAssets = await Promise.all([
+    fetch(`${baseUrl}/videos/cinematic-poster.webp`),
+    fetch(`${baseUrl}/videos/cricket-intro-mobile.mp4`, { method: "HEAD" }),
+    fetch(`${baseUrl}/videos/cricket-intro-desktop.mp4`, { method: "HEAD" })
+  ]);
+  assert.deepEqual(introAssets.map(response => response.status), [200, 200, 200]);
+  const introModule = await (await fetch(`${baseUrl}/cinematic-intro.js`)).text();
+  assert.match(introModule, /scrub:\s*0\.2/);
+  assert.match(introModule, /glassActivationProgress/);
+  assert.match((await (await fetch(`${baseUrl}/scroll-video.js`)).text()), /seekInFlight/);
   const styles = await (await fetch(`${baseUrl}/styles.css`)).text();
   assert.match(styles, /\.side-column\s*\{\s*position:\s*sticky;/);
   assert.match(styles, /score-impact-boundary/);

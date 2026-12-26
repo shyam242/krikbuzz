@@ -1,4 +1,4 @@
-const STATIC_CACHE = "krikbuzz-static-v95";
+const STATIC_CACHE = "krikbuzz-static-v99";
 const SCORECARD_CACHE = "krikbuzz-scorecards-v1";
 const STATIC_ASSETS = [
   "/styles.css",
@@ -7,6 +7,7 @@ const STATIC_ASSETS = [
   "/cinematic-config.js",
   "/cinematic-audio.js",
   "/videos/cricket-intro-audio.mp3",
+  "/videos/cinematic-poster.webp",
   "/scroll-video.js",
   "/glass-fracture.js",
   "/dashboard-reveal.js",

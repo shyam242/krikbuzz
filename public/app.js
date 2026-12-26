@@ -39,8 +39,16 @@
     scoreImpactTimer: null,
     lastAnimatedSeq: 0,
     vapidPublicKey: null,
-    serviceWorkerRegistration: null
+    serviceWorkerRegistration: null,
+    wicketAlertsChanging: false,
+    wicketAlertMatchId: null,
+    profileStats: null,
+    scoringTrendFilter: "all",
+    streamUpdateAgeMs: null,
+    disconnectTestUntil: 0,
+    disconnectTestTimer: null
   };
+  let wicketAlertMatchSync = Promise.resolve();
 
   function showNotice(message, success = false) {
     const notice = $("#notice");
@@ -95,6 +103,7 @@
     const badge = $("#connection");
     badge.className = `connection ${status}`;
     badge.querySelector("span").textContent = label;
+    renderStreamDiagnostics();
   }
 
   function setWicketAlertButton(label, disabled, pressed = false, title = "") {
@@ -148,6 +157,7 @@
   async function toggleWicketAlerts() {
     const button = $("#notification-button");
     button.disabled = true;
+    state.wicketAlertsChanging = true;
     try {
       const registration = state.serviceWorkerRegistration || await navigator.serviceWorker.ready;
       state.serviceWorkerRegistration = registration;
@@ -155,6 +165,7 @@
       const currentlyEnabled = Notification.permission === "granted" && existing &&
         localStorage.getItem("krikbuzz-push-enabled") === "true";
       if (currentlyEnabled) {
+        await wicketAlertMatchSync.catch(() => {});
         await api("/api/push/subscribe", {
           method: "DELETE",
           body: JSON.stringify({ endpoint: existing.endpoint })
@@ -180,23 +191,61 @@
           userVisibleOnly: true,
           applicationServerKey: base64UrlToBytes(state.vapidPublicKey)
         });
+        const subscribedMatchId = state.matchId;
         await api("/api/push/subscribe", {
           method: "POST",
-          body: JSON.stringify({ subscription: subscription.toJSON() })
+          body: JSON.stringify({ subscription: subscription.toJSON(), matchId: subscribedMatchId })
         });
         localStorage.setItem("krikbuzz-push-enabled", "true");
-        showNotice("Wicket alerts are on for live matches.", true);
+        state.wicketAlertMatchId = subscribedMatchId;
+        showNotice("Wicket alerts are on for this match.", true);
       }
     } catch (error) {
       showApiError(error);
     } finally {
+      state.wicketAlertsChanging = false;
+      if (localStorage.getItem("krikbuzz-push-enabled") !== "true") {
+        state.wicketAlertMatchId = null;
+      } else {
+        syncWicketAlertMatch(state.matchId)?.catch(showApiError);
+      }
       await refreshWicketAlertButton();
     }
+  }
+
+  function syncWicketAlertMatch(matchId) {
+    if (!("Notification" in window) || !navigator.onLine || state.wicketAlertsChanging ||
+        localStorage.getItem("krikbuzz-push-enabled") !== "true" ||
+        Notification.permission !== "granted" || state.wicketAlertMatchId === matchId) return;
+
+    wicketAlertMatchSync = wicketAlertMatchSync.catch(() => {}).then(async () => {
+      if (!("Notification" in window) || !navigator.onLine || state.wicketAlertsChanging ||
+          localStorage.getItem("krikbuzz-push-enabled") !== "true" ||
+          Notification.permission !== "granted" || matchId !== state.matchId ||
+          state.wicketAlertMatchId === matchId) return;
+      const registration = state.serviceWorkerRegistration || await navigator.serviceWorker.ready;
+      state.serviceWorkerRegistration = registration;
+      const subscription = await registration.pushManager.getSubscription();
+      if (!subscription) {
+        localStorage.removeItem("krikbuzz-push-enabled");
+        state.wicketAlertMatchId = null;
+        await refreshWicketAlertButton();
+        return;
+      }
+      if (matchId !== state.matchId || state.wicketAlertsChanging) return;
+      await api("/api/push/subscribe", {
+        method: "POST",
+        body: JSON.stringify({ subscription: subscription.toJSON(), matchId })
+      });
+      state.wicketAlertMatchId = matchId;
+    });
+    return wicketAlertMatchSync;
   }
 
   function setSession(user, token) {
     state.user = user;
     state.token = token;
+    state.profileStats = null;
     state.adminVerified = false;
     localStorage.setItem("krikbuzz-token", token);
     localStorage.setItem("krikbuzz-user", JSON.stringify(user));
@@ -204,6 +253,7 @@
     $("#signout-button").hidden = false;
     $("#user-name").hidden = false;
     $("#user-name").textContent = user.name;
+    renderProfile();
     $("#chat-input").placeholder = "Say something nice…";
     $("#chat-input").disabled = false;
     renderChat();
@@ -215,11 +265,13 @@
   function clearSession() {
     state.user = null;
     state.token = "";
+    state.profileStats = null;
     localStorage.removeItem("krikbuzz-token");
     localStorage.removeItem("krikbuzz-user");
     $("#auth-button").hidden = false;
     $("#signout-button").hidden = true;
     $("#user-name").hidden = true;
+    renderProfile();
     $("#chat-input").placeholder = "Sign in to join the stand…";
     $("#chat-input").disabled = true;
     delete $("#predict-button").dataset.lockedKey;
@@ -228,6 +280,23 @@
     renderChat();
     renderAdminPanel();
     updatePredictionAccess();
+  }
+
+  function renderProfile() {
+    $("#profile-name").textContent = state.user?.name || "Guest";
+    $("#profile-email").textContent = state.user?.email || "Sign in to track your predictions";
+    $("#profile-scope").textContent = state.match
+      ? `${state.match.title} · Cycle ${state.score.cycle}`
+      : "Selected match · current cycle";
+    const stats = state.profileStats;
+    $("#profile-points").textContent = state.user && stats ? String(stats.points) : "—";
+    $("#profile-exact").textContent = state.user && stats ? String(stats.exact) : "—";
+    $("#profile-rank").textContent = state.user && stats?.rank ? `#${stats.rank}` : "—";
+    $("#profile-message").textContent = !state.user
+      ? "Sign in to see your match stats."
+      : stats
+        ? "Points and exact calls are counted across both innings of this match cycle."
+        : "Loading your match stats…";
   }
 
   function updatePredictionAccess() {
@@ -414,7 +483,7 @@
     $("#batting-label").textContent = matchStatus;
     $("#batting-context").textContent = `Batting · ${state.score.innings === 2 ? "chasing" : "first innings"}`;
     $("#match-title").textContent = state.match.title;
-    $("#match-meta").textContent = `Demo match · ${state.match.format}`;
+    $("#match-meta").textContent = `${state.match.venue || "Demo match"} · ${state.match.format}`;
     $("#match-badge-label").textContent = `Match ${String(state.match.demoOrder).padStart(2, "0")} · ${
       state.match.status === "live" ? `Innings ${state.score.innings}` : matchStatus
     }`;
@@ -803,7 +872,7 @@
     };
   }
 
-  function renderAnalyticsLineChart(parent, title, detail, series, yLabel) {
+  function renderAnalyticsLineChart(parent, title, detail, series, yLabel, fixedMaxY = null, controls = null) {
     const card = analyticsCard(title, detail);
     const width = 760;
     const height = 260;
@@ -813,7 +882,7 @@
     const allPoints = series.flatMap(item => item.points);
     const maxX = Math.max(1, Math.ceil(Math.max(0, ...allPoints.map(point => point.x))));
     const maxYValue = Math.max(1, ...allPoints.map(point => point.y));
-    const maxY = Math.max(1, Math.ceil(maxYValue / 5) * 5);
+    const maxY = fixedMaxY || Math.max(1, Math.ceil(maxYValue / 5) * 5);
     const svg = analyticsSvgElement("svg", {
       viewBox: `0 0 ${width} ${height}`,
       role: "img",
@@ -858,6 +927,7 @@
       line.append(description);
       svg.append(line);
     }
+    if (controls) card.append(controls);
     card.append(svg);
     const legend = document.createElement("div");
     legend.className = "analytics-legend";
@@ -1034,6 +1104,211 @@
     parent.append(card);
   }
 
+  function clamp(value, minimum, maximum) {
+    return Math.min(maximum, Math.max(minimum, value));
+  }
+
+  function renderWinProbability(parent, cycleBalls) {
+    const innings = state.score.innings;
+    const deliveries = cycleBalls.filter(ball => ball.innings === innings)
+      .sort((left, right) => left.seq - right.seq);
+    let runs = 0;
+    let wickets = 0;
+    let legalBalls = 0;
+    const ballsLimit = (state.match.oversPerSide || 20) * 6;
+    const target = state.score.firstInningsRuns + 1;
+    const probability = () => {
+      if (innings === 2 && target > 1) {
+        const ballsLeft = Math.max(0, ballsLimit - legalBalls);
+        const needed = Math.max(0, target - runs);
+        if (!needed) return 100;
+        if (!ballsLeft || wickets >= 10) return 0;
+        const requiredRate = needed * 6 / ballsLeft;
+        const wicketsFactor = (10 - wickets - 5) * 1.5;
+        const score = (8.5 - requiredRate) * 8 + wicketsFactor;
+        return clamp(100 / (1 + Math.exp(-score / 20)), 1, 99);
+      }
+      const overs = legalBalls / 6;
+      const parMargin = runs - overs * 8.2;
+      return clamp(50 + parMargin * 1.7 - wickets * 3.5, 5, 95);
+    };
+    const points = [{ x: 0, y: 50 }];
+    for (const ball of deliveries) {
+      runs += ball.totalRuns;
+      wickets += Number(ball.isWicket);
+      legalBalls += Number(ball.isLegal);
+      points.push({ x: legalBalls / 6, y: probability() });
+    }
+    const battingTeam = innings === 1 ? state.match.homeTeam : state.match.awayTeam;
+    renderAnalyticsLineChart(parent, "Estimated win probability", "Momentum estimate · heuristic, not official odds", [{
+      name: `${battingTeam} · estimated win chance`,
+      color: "#e0b779",
+      points
+    }], "Win chance (%)", 100);
+  }
+
+  function renderScoringTrends(parent, cycleBalls) {
+    const controls = document.createElement("div");
+    controls.className = "scoring-trend-filters";
+    for (const [value, label] of [["all", "All"], ["boundaries", "4s & 6s"]]) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.setAttribute("aria-pressed", String(state.scoringTrendFilter === value));
+      button.addEventListener("click", () => {
+        state.scoringTrendFilter = value;
+        renderAnalytics();
+      });
+      controls.append(button);
+    }
+    const card = analyticsCard("Run scoring wheel", "Scoring outcomes · current innings");
+    card.append(controls);
+    const categories = [
+      { key: "dot", label: "Dot balls", color: "#9b8cff" },
+      { key: "one", label: "Singles", color: "#79a9e8" },
+      { key: "two", label: "Twos", color: "#55d8bb" },
+      { key: "three", label: "Threes", color: "#f0bf7a" },
+      { key: "four", label: "Fours", color: "#ff8c73" },
+      { key: "six", label: "Sixes", color: "#e076b6" },
+      { key: "extras", label: "Extras", color: "#70c3dc" },
+      { key: "other", label: "Other", color: "#bd9d75" }
+    ];
+    const inningsBalls = cycleBalls.filter(ball => ball.innings === state.score.innings);
+    const overNumbers = [...new Set(inningsBalls.map(ball => ball.over))].sort((left, right) => left - right);
+    const countsByOver = new Map(overNumbers.map(over => [
+      over,
+      new Map(categories.map(category => [category.key, 0]))
+    ]));
+    for (const ball of inningsBalls) {
+      const key = ball.runs === 4 ? "four"
+        : ball.runs === 6 ? "six"
+          : ball.runs === 1 ? "one"
+            : ball.runs === 2 ? "two"
+              : ball.runs === 3 ? "three"
+                : ball.extras ? "extras"
+                  : ball.runs === 0 ? "dot" : "other";
+      const overCounts = countsByOver.get(ball.over);
+      if (overCounts) overCounts.set(key, overCounts.get(key) + 1);
+    }
+    const selectedCategories = state.scoringTrendFilter === "boundaries"
+      ? categories.filter(category => category.key === "four" || category.key === "six")
+      : categories;
+    const counts = new Map(selectedCategories.map(category => [
+      category.key,
+      [...countsByOver.values()].reduce((sum, overCounts) => sum + overCounts.get(category.key), 0)
+    ]));
+    const width = 620;
+    const height = 410;
+    const cx = 310;
+    const cy = 195;
+    const radius = 132;
+    const maxCount = Math.max(1, ...counts.values());
+    const svg = analyticsSvgElement("svg", {
+      viewBox: `0 0 ${width} ${height}`,
+      role: "img",
+      "aria-label": "Radial run scoring chart showing scoring outcomes for the innings"
+    });
+    for (const ring of [0.33, 0.66, 1]) {
+      svg.append(analyticsSvgElement("circle", {
+        cx, cy, r: radius * ring, class: "run-wheel-ring"
+      }));
+    }
+    selectedCategories.forEach(category => {
+      const index = categories.indexOf(category);
+      const angle = (index * 360 / selectedCategories.length - 90) * Math.PI / 180;
+      const axisX = cx + Math.cos(angle) * radius;
+      const axisY = cy + Math.sin(angle) * radius;
+      svg.append(analyticsSvgElement("line", {
+        x1: cx, y1: cy, x2: axisX, y2: axisY, class: "run-wheel-spoke"
+      }));
+      const count = counts.get(category.key) || 0;
+      const pointRadius = radius * (0.18 + count / maxCount * 0.74);
+      const pointX = cx + Math.cos(angle) * pointRadius;
+      const pointY = cy + Math.sin(angle) * pointRadius;
+      const markerLength = 17;
+      const marker = analyticsSvgElement("line", {
+        x1: pointX - Math.cos(angle) * markerLength / 2,
+        y1: pointY - Math.sin(angle) * markerLength / 2,
+        x2: pointX + Math.cos(angle) * markerLength / 2,
+        y2: pointY + Math.sin(angle) * markerLength / 2,
+        stroke: category.color,
+        class: "run-wheel-marker"
+      });
+      const tooltip = analyticsSvgElement("title");
+      tooltip.textContent = `${category.label}: ${count} deliveries`;
+      marker.append(tooltip);
+      svg.append(marker);
+      const countText = analyticsSvgText(
+        svg,
+        String(count),
+        pointX + Math.cos(angle) * 15,
+        pointY + Math.sin(angle) * 15 + 3,
+        "middle"
+      );
+      countText.setAttribute("class", "run-wheel-count");
+      const label = analyticsSvgText(
+        svg,
+        category.label,
+        cx + Math.cos(angle) * (radius + 30),
+        cy + Math.sin(angle) * (radius + 30) + 3,
+        "middle"
+      );
+      label.setAttribute("class", "run-wheel-label");
+    });
+    card.append(svg);
+    const legend = document.createElement("div");
+    legend.className = "analytics-legend run-wheel-legend";
+    for (const category of selectedCategories) {
+      const label = document.createElement("span");
+      label.className = "analytics-legend-item";
+      const marker = document.createElement("i");
+      marker.style.backgroundColor = category.color;
+      marker.setAttribute("aria-hidden", "true");
+      label.append(marker, document.createTextNode(category.label));
+      legend.append(label);
+    }
+    card.append(legend);
+    const note = document.createElement("p");
+    note.className = "analytics-empty run-wheel-note";
+    note.textContent = `${inningsBalls.length} deliveries · line length shows outcome frequency; shot direction is not recorded.`;
+    card.append(note);
+    parent.append(card);
+  }
+
+  function renderStreamDiagnostics() {
+    const parent = $("#stream-sidebar-content");
+    if (!parent) return;
+    parent.replaceChildren();
+    const values = [
+      ["Connection", $("#connection").textContent.trim() || "Connecting"],
+      ["Approx. update age", state.streamUpdateAgeMs === null ? "—" : `${state.streamUpdateAgeMs} ms`],
+      ["Replay position", `#${state.lastSeq}`]
+    ];
+    const grid = document.createElement("div");
+    grid.className = "stream-diagnostics-grid";
+    for (const [label, value] of values) {
+      const metric = document.createElement("div");
+      if (label === "Connection") metric.className = "stream-metric-wide";
+      const name = document.createElement("span");
+      name.textContent = label;
+      const result = document.createElement("strong");
+      result.textContent = value;
+      metric.append(name, result);
+      grid.append(metric);
+    }
+    parent.append(grid);
+    if (state.user?.role === "admin") {
+      const disconnect = document.createElement("button");
+      disconnect.type = "button";
+      disconnect.className = "stream-disconnect-test";
+      disconnect.id = "stream-disconnect-test";
+      disconnect.textContent = state.disconnectTestUntil > Date.now() ? "Disconnect test running…" : "Test 5s disconnect";
+      disconnect.disabled = state.disconnectTestUntil > Date.now();
+      disconnect.addEventListener("click", startDisconnectTest);
+      parent.append(disconnect);
+    }
+  }
+
   function renderAnalytics() {
     const content = $("#analytics-content");
     const summary = $("#analytics-summary");
@@ -1094,6 +1369,9 @@
       content.append(empty);
     }
 
+    renderWinProbability(content, cycleBalls);
+    renderScoringTrends(content, cycleBalls);
+
     for (const { innings, team, stats } of inningsStats) {
       const section = document.createElement("section");
       section.className = "analytics-innings";
@@ -1147,6 +1425,95 @@
     return ball.runs === 4 ? "4" : ball.runs === 6 ? "6" : String(ball.runs);
   }
 
+  function completedOverSummaries() {
+    const inningsGroups = new Map();
+    for (const ball of [...state.balls].sort((left, right) => left.seq - right.seq)) {
+      const key = `${ball.innings}-${ball.over}`;
+      if (!inningsGroups.has(key)) inningsGroups.set(key, { innings: ball.innings, over: ball.over, balls: [] });
+      inningsGroups.get(key).balls.push(ball);
+    }
+    const groups = [...inningsGroups.values()];
+    const summaries = new Map();
+    for (const group of groups) {
+      const laterOverExists = groups.some(next =>
+        next.innings > group.innings || (next.innings === group.innings && next.over > group.over)
+      );
+      const legalBalls = group.balls.filter(ball => ball.isLegal).length;
+      const inningsEnded = state.score.innings > group.innings || state.match?.status === "completed";
+      const finalOverReached = state.score.innings === group.innings &&
+        state.score.legalBalls > 0 && state.score.legalBalls % 6 === 0 &&
+        group.over === Math.floor(state.score.legalBalls / 6);
+      if (legalBalls < 6 && !laterOverExists && !inningsEnded && !finalOverReached) continue;
+      const lastBall = group.balls[group.balls.length - 1];
+      if (!lastBall) continue;
+      const inningsBalls = state.balls.filter(ball =>
+        ball.innings === group.innings && ball.seq <= lastBall.seq
+      );
+      const totalRuns = group.balls.reduce((sum, ball) => sum + ball.totalRuns, 0);
+      const wickets = group.balls.filter(ball => ball.isWicket).length;
+      const score = inningsBalls.reduce((sum, ball) => sum + ball.totalRuns, 0);
+      const scoreWickets = inningsBalls.filter(ball => ball.isWicket).length;
+      summaries.set(lastBall.seq, {
+        innings: group.innings,
+        over: group.over,
+        runs: totalRuns,
+        wickets,
+        score,
+        scoreWickets,
+        fours: group.balls.filter(ball => ball.runs === 4).length,
+        sixes: group.balls.filter(ball => ball.runs === 6).length,
+        extras: group.balls.reduce((sum, ball) => sum + ball.extras, 0)
+      });
+    }
+    return summaries;
+  }
+
+  function createOverSummary(summary) {
+    const item = document.createElement("li");
+    item.className = "over-summary";
+    const header = document.createElement("div");
+    header.className = "over-summary-header";
+    const heading = document.createElement("div");
+    heading.className = "over-summary-heading";
+    const over = document.createElement("span");
+    over.className = "over-summary-over";
+    over.textContent = `OVER ${summary.over}`;
+    const title = document.createElement("strong");
+    title.textContent = "END OF OVER";
+    heading.append(over, title);
+    const total = document.createElement("div");
+    total.className = "over-summary-total";
+    const runs = document.createElement("strong");
+    runs.textContent = `+${summary.runs}`;
+    const runsLabel = document.createElement("span");
+    runsLabel.textContent = "RUNS";
+    total.append(runs, runsLabel);
+    header.append(heading, total);
+    const footer = document.createElement("div");
+    footer.className = "over-summary-footer";
+    const score = document.createElement("strong");
+    const team = summary.innings === 1 ? state.match?.homeCode : state.match?.awayCode;
+    score.textContent = `${team || "Score"} ${summary.score}/${summary.scoreWickets}`;
+    footer.append(score);
+    const metrics = document.createElement("div");
+    metrics.className = "over-summary-metrics";
+    for (const [value, label] of [
+      [summary.wickets, "wkts"],
+      [summary.fours, "fours"],
+      [summary.sixes, "sixes"],
+      [summary.extras, "extras"]
+    ]) {
+      const metric = document.createElement("span");
+      const amount = document.createElement("b");
+      amount.textContent = String(value);
+      metric.append(amount, document.createTextNode(` ${label}`));
+      metrics.append(metric);
+    }
+    footer.append(metrics);
+    item.append(header, footer);
+    return item;
+  }
+
   function renderFeed() {
     const feed = $("#ball-feed");
     const empty = $("#feed-empty");
@@ -1154,7 +1521,10 @@
     $("#feed-state").textContent = state.balls.length ? `${state.balls.length} deliveries` : "Waiting for first ball";
     feed.replaceChildren();
     const displayedBalls = state.feedExpanded ? state.balls : state.balls.slice(-10);
+    const overSummaries = completedOverSummaries();
     for (const ball of [...displayedBalls].reverse()) {
+      const summary = overSummaries.get(ball.seq);
+      if (summary) feed.append(createOverSummary(summary));
       const item = document.createElement("li");
       item.className = "ball-row";
       const isFreshDelivery = ball.seq === state.lastSeq && state.lastAnimatedSeq !== ball.seq;
@@ -1263,6 +1633,13 @@
   function applyBall(ball) {
     if (!Number.isSafeInteger(ball.seq) || ball.seq <= state.lastSeq) return;
     state.lastSeq = ball.seq;
+    const createdAtValue = typeof ball.createdAt === "string" && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/.test(ball.createdAt)
+      ? `${ball.createdAt.replace(" ", "T")}Z`
+      : ball.createdAt;
+    const createdAt = Date.parse(createdAtValue);
+    state.streamUpdateAgeMs = Number.isFinite(createdAt)
+      ? Math.max(0, Math.round(Date.now() - createdAt))
+      : null;
     localStorage.setItem("krikbuzz-seq", String(ball.seq));
     state.balls.push(ball);
     if (ball.cycle === state.score.cycle && ball.innings === state.score.innings) {
@@ -1286,6 +1663,7 @@
     }
     renderFeed();
     saveOfflineScorecard();
+    renderStreamDiagnostics();
     if ($("#analytics-dialog").open) renderAnalytics();
   }
 
@@ -1321,6 +1699,105 @@
     if (state.match?.status !== "live") return;
     const score = $("#match-list .match-card[aria-pressed='true'] .match-card-score");
     if (score) score.textContent = `${state.match.runs}/${state.match.wickets} · ${state.match.overs} ov`;
+  }
+
+  function renderSquad() {
+    if (!state.match) return;
+    const match = state.match;
+    $("#squad-title").textContent = "Playing squads";
+    $("#squad-match-title").textContent = match.title;
+    $("#squad-home-title").textContent = match.homeTeam;
+    $("#squad-away-title").textContent = match.awayTeam;
+    $("#squad-home-code").textContent = `${match.homeCode} · Playing XI`;
+    $("#squad-away-code").textContent = `${match.awayCode} · Playing XI`;
+    for (const [side, players] of [["home", match.homePlayers || []], ["away", match.awayPlayers || []]]) {
+      const list = $(`#squad-${side}-list`);
+      list.replaceChildren();
+      $(`#squad-${side}-count`).textContent = `${players.length} ${players.length === 1 ? "player" : "players"}`;
+      for (const [index, player] of players.entries()) {
+        const item = document.createElement("li");
+        const number = document.createElement("span");
+        number.className = "squad-player-number";
+        number.textContent = String(index + 1).padStart(2, "0");
+        const name = document.createElement("span");
+        name.className = "squad-player-name";
+        name.textContent = player;
+        item.append(number, name);
+        list.append(item);
+      }
+      if (!players.length) {
+        const item = document.createElement("li");
+        item.className = "squad-empty";
+        item.textContent = "Playing XI has not been published.";
+        list.append(item);
+      }
+    }
+    const details = $("#squad-match-details");
+    details.replaceChildren();
+    const values = [
+      match.venue || "Venue not listed",
+      `${match.format || "T20"} · ${match.oversPerSide || 20} overs per side`,
+      match.status === "live" ? "Live match" : match.status === "completed" ? "Match complete" : "Upcoming"
+    ];
+    for (const value of values) {
+      const item = document.createElement("span");
+      item.textContent = value;
+      details.append(item);
+    }
+  }
+
+  async function copyCurrentScore() {
+    if (!state.match) return showNotice("The current match score is not available.");
+    const match = state.match;
+    const battingTeam = state.score.innings === 1 ? match.homeTeam : match.awayTeam;
+    const overs = `${Math.floor(state.score.legalBalls / 6)}.${state.score.legalBalls % 6}`;
+    const currentScore = `${battingTeam} ${state.score.runs}/${state.score.wickets} (${overs} overs)`;
+    const url = new URL("https://krikbuzz-i1ul.onrender.com/");
+    url.searchParams.set("matchId", state.matchId);
+    url.hash = "live-match";
+    const scoreLines = [];
+    if (state.score.innings === 2) {
+      const firstInnings = state.balls.filter(ball => ball.innings === 1);
+      const firstRuns = firstInnings.reduce((total, ball) => total + ball.totalRuns, 0);
+      const firstWickets = firstInnings.filter(ball => ball.isWicket).length;
+      const firstLegalBalls = firstInnings.reduce((total, ball) => total + Number(ball.isLegal), 0);
+      scoreLines.push(
+        `${match.homeTeam} ${firstRuns}/${firstWickets} (${Math.floor(firstLegalBalls / 6)}.${firstLegalBalls % 6} overs)`
+      );
+    }
+    scoreLines.push(currentScore);
+    const chaseLine = state.score.innings === 2 && Number.isFinite(state.score.runsRequired)
+      ? `Need ${state.score.runsRequired} runs from ${state.score.ballsRemaining} balls`
+      : "";
+    const text = [`Krikbuzz Live · ${match.title}`, ...scoreLines, chaseLine, `Follow live: ${url.toString()}`]
+      .filter(Boolean).join("\n");
+    const copyWithDocumentCommand = () => {
+      const field = document.createElement("textarea");
+      field.value = text;
+      field.setAttribute("readonly", "");
+      field.style.position = "fixed";
+      field.style.opacity = "0";
+      document.body.append(field);
+      field.focus();
+      field.select();
+      const copied = document.execCommand("copy");
+      field.remove();
+      return copied;
+    };
+    try {
+      if (navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(text);
+        } catch (error) {
+          if (!copyWithDocumentCommand()) throw error;
+        }
+      } else if (!copyWithDocumentCommand()) {
+        throw new Error("Clipboard access is unavailable");
+      }
+      showNotice("Current score and match link copied.", true);
+    } catch (error) {
+      showApiError(error);
+    }
   }
 
   async function loadMatch(matchId) {
@@ -1374,8 +1851,12 @@
       ? matches.map(item => item.id === match.id ? match : item)
       : [...matches, match];
     const roundChanged = state.matchId !== match.id || state.score.cycle !== match.cycle;
+    if (roundChanged) state.profileStats = null;
     state.matchId = match.id;
     state.match = match;
+    renderSquad();
+    renderProfile();
+    syncWicketAlertMatch(match.id)?.catch(showApiError);
     delete $("#predict-button").dataset.lockedKey;
     $("#predict-button").dataset.locked = "false";
     state.score = {
@@ -1407,6 +1888,7 @@
     if (state.user && navigator.onLine) await loadMyPrediction().catch(error => {
       if (state.token) showApiError(error);
     });
+    renderStreamDiagnostics();
     updatePredictionAccess();
     renderAdminPanel();
     refreshSimulationStatus();
@@ -1430,7 +1912,12 @@
   }
 
   async function loadMyPrediction() {
-    const { predictions } = await api(`/api/matches/${encodeURIComponent(state.matchId)}/predictions/mine`);
+    const matchId = state.matchId;
+    const cycle = state.score.cycle;
+    const { predictions, stats } = await api(`/api/matches/${encodeURIComponent(matchId)}/predictions/mine`);
+    if (matchId !== state.matchId || cycle !== state.score.cycle) return;
+    state.profileStats = stats;
+    renderProfile();
     const completed = Math.floor(state.score.legalBalls / 6);
     const activeOver = completed + 1;
     const hasStarted = state.balls.some(ball =>
@@ -1678,6 +2165,7 @@
       state.reconnectAttempt = 0;
       state.reconnectDelay = 800;
       setConnection("connected", "Live");
+      if ($("#analytics-dialog").open) renderAnalytics();
     });
     socket.addEventListener("message", event => {
       let message;
@@ -1700,6 +2188,7 @@
         renderChat();
       } else if (message.type === "leaderboard") {
         loadLeaderboard().catch(showApiError);
+        if (state.user) loadMyPrediction().catch(showApiError);
         showNotice(`Over ${message.over} prediction scored — ${message.runs} runs (${message.actual})`, true);
       } else if (message.type === "innings") {
         loadSummary(state.matchId, message.cycle, "innings", 1);
@@ -1725,16 +2214,50 @@
     socket.addEventListener("close", () => {
       if (state.socket !== socket) return;
       setConnection("disconnected", navigator.onLine ? "Reconnecting" : "Offline");
+      if ($("#analytics-dialog").open) renderAnalytics();
       scheduleReconnect();
     });
     socket.addEventListener("error", () => {
       setConnection("disconnected", navigator.onLine ? "Connection issue" : "Offline");
+      if ($("#analytics-dialog").open) renderAnalytics();
       socket.close();
     });
   }
 
+  function startDisconnectTest() {
+    if (state.user?.role !== "admin" || state.disconnectTestUntil > Date.now()) return;
+    state.disconnectTestUntil = Date.now() + 5000;
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    if (state.socket && state.socket.readyState < WebSocket.CLOSING) {
+      state.socket.close(4000, "Admin five-second disconnect test");
+    } else {
+      scheduleReconnect();
+    }
+    state.disconnectTestTimer = setTimeout(() => {
+      state.disconnectTestUntil = 0;
+      if (state.reconnectTimer) clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+      if (!state.socket || state.socket.readyState >= WebSocket.CLOSING) connectSocket();
+      renderStreamDiagnostics();
+      if ($("#analytics-dialog").open) renderAnalytics();
+    }, 5000);
+    renderStreamDiagnostics();
+    if ($("#analytics-dialog").open) renderAnalytics();
+  }
+
   function scheduleReconnect() {
     if (state.reconnectTimer) return;
+    const waitForTest = state.disconnectTestUntil - Date.now();
+    if (waitForTest > 0) {
+      state.reconnectTimer = setTimeout(() => {
+        state.reconnectTimer = null;
+        scheduleReconnect();
+      }, waitForTest + 25);
+      return;
+    }
     const jitter = Math.random() * 350;
     const delay = Math.min(15000, state.reconnectDelay) + jitter;
     state.reconnectAttempt++;
@@ -1799,6 +2322,20 @@
   });
 
   $("#auth-button").addEventListener("click", () => openAuth());
+  $("#user-name").addEventListener("click", () => {
+    if (!state.user) return openAuth();
+    renderProfile();
+    $("#profile-dialog").showModal();
+    loadMyPrediction().catch(error => {
+      $("#profile-message").textContent = error.message || "Your stats could not be loaded.";
+      showApiError(error);
+    });
+  });
+  $("#profile-close").addEventListener("click", () => $("#profile-dialog").close());
+  $("#profile-dialog").addEventListener("click", event => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  $("#share-score").addEventListener("click", copyCurrentScore);
   $("#notification-button").addEventListener("click", toggleWicketAlerts);
   $("#story-previous").addEventListener("click", () => {
     $("#story-feed").scrollBy({ left: -$("#story-feed").clientWidth * 0.8, behavior: "smooth" });
@@ -1821,6 +2358,14 @@
   });
   $("#scorecard-close").addEventListener("click", () => $("#scorecard-dialog").close());
   $("#scorecard-dialog").addEventListener("click", event => {
+    if (event.target === event.currentTarget) event.currentTarget.close();
+  });
+  $("#squad-open").addEventListener("click", () => {
+    renderSquad();
+    $("#squad-dialog").showModal();
+  });
+  $("#squad-close").addEventListener("click", () => $("#squad-dialog").close());
+  $("#squad-dialog").addEventListener("click", event => {
     if (event.target === event.currentTarget) event.currentTarget.close();
   });
   $("#analytics-open").addEventListener("click", () => {
@@ -1898,6 +2443,7 @@
       });
       $("#predict-button").dataset.lockedKey = `${state.score.cycle}-${state.score.innings}-${over}`;
       updatePredictionOver();
+      loadMyPrediction().catch(showApiError);
     } catch (error) {
       $("#prediction-message").textContent = error.message;
       if (error.message.includes("not currently open")) updatePredictionOver();
@@ -1999,7 +2545,7 @@
   }
 
   if ("serviceWorker" in navigator) {
-    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=95").then(registration => {
+    const registerServiceWorker = () => navigator.serviceWorker.register("/sw.js?v=99").then(registration => {
       state.serviceWorkerRegistration = registration;
       refreshWicketAlertButton();
       return registration;

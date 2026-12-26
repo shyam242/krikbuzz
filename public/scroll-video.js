@@ -11,10 +11,10 @@ export class ScrollVideo {
     this.targetTime = 0;
     this.currentTime = video.currentTime;
     this.lastSeekAt = 0;
+    this.seekInFlight = false;
     this.loaded = false;
     this.failed = false;
     this.frame = 0;
-    this.seekTimer = 0;
 
     video.pause();
     this.onResize = () => {
@@ -34,10 +34,9 @@ export class ScrollVideo {
       this.schedule();
     };
     this.onSeeked = () => {
+      this.seekInFlight = false;
       this.currentTime = video.currentTime;
-      if (Math.abs(this.targetTime - this.currentTime) >= 1 / (this.config.seekFrameRate * 2)) {
-        this.schedule();
-      }
+      this.schedule();
     };
     this.onError = () => {
       this.failed = true;
@@ -96,7 +95,8 @@ export class ScrollVideo {
 
   tick() {
     this.frame = 0;
-    if (this.failed || !this.loaded || !this.duration || this.video.seeking) return;
+    if (this.failed || !this.loaded || !this.duration ||
+        this.seekInFlight || this.video.seeking) return;
 
     const frameRate = this.config.seekFrameRate;
     const frameDuration = 1 / frameRate;
@@ -108,28 +108,29 @@ export class ScrollVideo {
     if (Math.abs(targetTime - this.video.currentTime) < frameDuration / 2) return;
 
     const now = performance.now();
-    const wait = 1000 / frameRate - (now - this.lastSeekAt);
-    if (wait > 0) {
-      this.seekTimer = window.setTimeout(() => {
-        this.seekTimer = 0;
-        this.schedule();
-      }, wait);
+    if (now - this.lastSeekAt < 1000 / frameRate) {
+      this.schedule();
       return;
     }
 
     this.lastSeekAt = now;
-    this.video.currentTime = targetTime;
+    this.seekInFlight = true;
+    try {
+      this.video.currentTime = targetTime;
+    } catch (error) {
+      this.seekInFlight = false;
+      console.warn("Cinematic frame seeking failed:", error);
+    }
   }
 
   schedule() {
-    if (!this.failed && !this.frame && !this.seekTimer) {
+    if (!this.failed && this.loaded && !this.frame && !this.seekInFlight && !this.video.seeking) {
       this.frame = requestAnimationFrame(() => this.tick());
     }
   }
 
   dispose() {
     cancelAnimationFrame(this.frame);
-    clearTimeout(this.seekTimer);
     this.video.removeEventListener("loadedmetadata", this.onMetadata);
     this.video.removeEventListener("loadeddata", this.onLoaded);
     this.video.removeEventListener("seeked", this.onSeeked);

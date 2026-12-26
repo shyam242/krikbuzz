@@ -43,6 +43,7 @@ const DEMO_FIXTURES = [
   {
     id: "demo", title: "India vs Australia", demoOrder: 1,
     homeTeam: "India", homeCode: "IND", awayTeam: "Australia", awayCode: "AUS",
+    venue: "Narendra Modi Stadium, Ahmedabad",
     homePlayers: PLAYER_NAMES, awayPlayers: AUSTRALIA_PLAYER_NAMES,
     homeBowlers: ["Jasprit Bumrah", "Mohammed Siraj", "Kuldeep Yadav", "Ravindra Jadeja", "Hardik Pandya"],
     awayBowlers: BOWLERS
@@ -50,6 +51,7 @@ const DEMO_FIXTURES = [
   {
     id: "demo-eng-sa", title: "England vs South Africa", demoOrder: 2,
     homeTeam: "England", homeCode: "ENG", awayTeam: "South Africa", awayCode: "SA",
+    venue: "Lord's Cricket Ground, London",
     homePlayers: ["Jos Buttler", "Phil Salt", "Harry Brook", "Ben Stokes", "Liam Livingstone", "Sam Curran", "Jofra Archer", "Adil Rashid", "Chris Woakes", "Reece Topley", "Mark Wood"],
     awayPlayers: ["Quinton de Kock", "Aiden Markram", "Heinrich Klaasen", "David Miller", "Marco Jansen", "Tristan Stubbs", "Kagiso Rabada", "Anrich Nortje", "Keshav Maharaj", "Lungi Ngidi", "Reeza Hendricks"],
     homeBowlers: ["Jofra Archer", "Mark Wood", "Adil Rashid", "Sam Curran", "Chris Woakes"],
@@ -58,6 +60,7 @@ const DEMO_FIXTURES = [
   {
     id: "demo-nz-pak", title: "New Zealand vs Pakistan", demoOrder: 3,
     homeTeam: "New Zealand", homeCode: "NZ", awayTeam: "Pakistan", awayCode: "PAK",
+    venue: "Eden Park, Auckland",
     homePlayers: ["Finn Allen", "Devon Conway", "Kane Williamson", "Daryl Mitchell", "Glenn Phillips", "Mark Chapman", "Trent Boult", "Matt Henry", "Mitchell Santner", "Lockie Ferguson", "James Neesham"],
     awayPlayers: ["Babar Azam", "Mohammad Rizwan", "Fakhar Zaman", "Saim Ayub", "Iftikhar Ahmed", "Shadab Khan", "Shaheen Afridi", "Naseem Shah", "Haris Rauf", "Mohammad Nawaz", "Abrar Ahmed"],
     homeBowlers: ["Trent Boult", "Matt Henry", "Mitchell Santner", "Lockie Ferguson", "James Neesham"],
@@ -66,6 +69,7 @@ const DEMO_FIXTURES = [
   {
     id: "demo-sl-ban", title: "Sri Lanka vs Bangladesh", demoOrder: 4,
     homeTeam: "Sri Lanka", homeCode: "SL", awayTeam: "Bangladesh", awayCode: "BAN",
+    venue: "R. Premadasa Stadium, Colombo",
     homePlayers: ["Pathum Nissanka", "Kusal Mendis", "Charith Asalanka", "Dhananjaya de Silva", "Dasun Shanaka", "Wanindu Hasaranga", "Maheesh Theekshana", "Dilshan Madushanka", "Matheesha Pathirana", "Kusal Perera", "Dushmantha Chameera"],
     awayPlayers: ["Litton Das", "Tanzid Hasan", "Najmul Hossain Shanto", "Towhid Hridoy", "Shakib Al Hasan", "Mahmudullah", "Taskin Ahmed", "Mustafizur Rahman", "Mehidy Hasan", "Shoriful Islam", "Tanzim Hasan Sakib"],
     homeBowlers: ["Wanindu Hasaranga", "Maheesh Theekshana", "Dilshan Madushanka", "Matheesha Pathirana", "Dasun Shanaka"],
@@ -192,6 +196,7 @@ function createApplication(options = {}) {
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint TEXT PRIMARY KEY,
       subscription_json TEXT NOT NULL,
+      match_id TEXT REFERENCES matches(id),
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
     CREATE INDEX IF NOT EXISTS chat_rate_idx ON chat_messages(user_id, created_at);
@@ -201,6 +206,10 @@ function createApplication(options = {}) {
   if (!matchColumns.has("result")) db.exec("ALTER TABLE matches ADD COLUMN result TEXT");
   const chatColumns = new Set(db.pragma("table_info(chat_messages)").map(column => column.name));
   if (!chatColumns.has("cycle")) db.exec("ALTER TABLE chat_messages ADD COLUMN cycle INTEGER NOT NULL DEFAULT 1");
+  const pushSubscriptionColumns = new Set(db.pragma("table_info(push_subscriptions)").map(column => column.name));
+  if (!pushSubscriptionColumns.has("match_id")) {
+    db.exec("ALTER TABLE push_subscriptions ADD COLUMN match_id TEXT REFERENCES matches(id)");
+  }
   db.exec("CREATE INDEX IF NOT EXISTS chat_match_cycle_idx ON chat_messages(match_id, cycle, id)");
   const insertFixture = db.prepare(`
     INSERT OR IGNORE INTO matches (id, title, format, status, demo_order)
@@ -283,7 +292,9 @@ function createApplication(options = {}) {
 
   function sendWicketPush(ball, score, match) {
     if (!pushEnabled) return;
-    const subscriptions = db.prepare("SELECT endpoint, subscription_json FROM push_subscriptions").all();
+    const subscriptions = db.prepare(
+      "SELECT endpoint, subscription_json FROM push_subscriptions WHERE match_id = ?"
+    ).all(match.id);
     const payload = JSON.stringify({
       title: `Wicket! ${match.title}`,
       body: `${ball.batter} dismissed · ${score.runs}/${score.wickets} after ${score.overs} overs`,
@@ -410,6 +421,12 @@ function createApplication(options = {}) {
       awayTeam: fixture?.awayTeam || awayTeam,
       awayCode: fixture?.awayCode || awayTeam.slice(0, 3).toUpperCase(),
       format: match.format,
+      oversPerSide: match.format === "T20" ? 20 : 6,
+      venue: fixture?.venue || "Venue not listed",
+      homePlayers: fixture?.homePlayers || [],
+      awayPlayers: fixture?.awayPlayers || [],
+      homeBowlers: fixture?.homeBowlers || [],
+      awayBowlers: fixture?.awayBowlers || [],
       demoOrder: match.demo_order,
       result: match.result
     };
@@ -871,16 +888,21 @@ function createApplication(options = {}) {
     if (!pushEnabled) return res.status(503).json({ error: "Push notifications are not configured on this server" });
     const subscription = req.body?.subscription;
     const endpoint = subscription?.endpoint;
+    const matchId = req.body?.matchId;
     if (!isValidPushSubscription(subscription)) {
       return res.status(400).json({ error: "Choose a valid browser push subscription" });
     }
+    if (typeof matchId !== "string" || !statements.match.get(matchId)) {
+      return res.status(400).json({ error: "Choose a valid match for wicket alerts" });
+    }
     db.prepare(`
-      INSERT INTO push_subscriptions (endpoint, subscription_json)
-      VALUES (?, ?)
+      INSERT INTO push_subscriptions (endpoint, subscription_json, match_id)
+      VALUES (?, ?, ?)
       ON CONFLICT(endpoint) DO UPDATE SET
         subscription_json = excluded.subscription_json,
+        match_id = excluded.match_id,
         created_at = CURRENT_TIMESTAMP
-    `).run(endpoint, JSON.stringify(subscription));
+    `).run(endpoint, JSON.stringify(subscription), matchId);
     res.status(201).json({ subscribed: true });
   });
   app.delete("/api/push/subscribe", (req, res) => {
@@ -1050,7 +1072,26 @@ function createApplication(options = {}) {
       WHERE match_id = ? AND cycle = ? AND user_id = ? AND innings = ?
       ORDER BY over DESC
     `).all(match.id, match.cycle, req.user.id, match.innings);
-    res.json({ predictions });
+    const totals = db.prepare(`
+      SELECT COALESCE(SUM(points), 0) AS points,
+             COALESCE(SUM(CASE WHEN scored = 1 AND points = 10 THEN 1 ELSE 0 END), 0) AS exact,
+             COUNT(*) AS predictions
+      FROM predictions WHERE match_id = ? AND cycle = ? AND user_id = ?
+    `).get(match.id, match.cycle, req.user.id);
+    let rank = null;
+    if (totals.predictions) {
+      rank = db.prepare(`
+        SELECT COUNT(*) + 1 AS rank FROM (
+          SELECT u.name, SUM(p.points) AS points
+          FROM predictions p JOIN users u ON u.id = p.user_id
+          WHERE p.match_id = ? AND p.cycle = ?
+          GROUP BY u.id
+        ) standings
+        WHERE standings.points > ? OR
+          (standings.points = ? AND standings.name COLLATE NOCASE < ?)
+      `).get(match.id, match.cycle, totals.points, totals.points, req.user.name).rank;
+    }
+    res.json({ predictions, stats: { points: totals.points, exact: totals.exact, rank } });
   });
 
   app.get("/api/matches/:id/chat", (req, res) => {

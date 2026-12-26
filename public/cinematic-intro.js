@@ -1,9 +1,9 @@
 import { gsap } from "/vendor/gsap/index.js";
 import ScrollTrigger from "/vendor/gsap/ScrollTrigger.js";
-import { cinematicConfig } from "./cinematic-config.js";
-import { DashboardReveal } from "./dashboard-reveal.js";
-import { ScrollVideo } from "./scroll-video.js";
-import { CinematicAudio } from "./cinematic-audio.js";
+import { cinematicConfig } from "./cinematic-config.js?v=19";
+import { DashboardReveal } from "./dashboard-reveal.js?v=19";
+import { ScrollVideo } from "./scroll-video.js?v=19";
+import { CinematicAudio } from "./cinematic-audio.js?v=19";
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -53,9 +53,14 @@ export class CinematicIntro {
     );
     this.dashboard = new DashboardReveal(this.body, config);
     this.glass = null;
+    this.glassClass = null;
+    this.glassLoadPromise = null;
+    this.glassFailed = false;
+    this.disposed = false;
     this.currentProgress = 0;
     this.glassRequested = false;
     this.currentBeat = -1;
+    this.headerHeight = 0;
     this.start();
   }
 
@@ -63,16 +68,16 @@ export class CinematicIntro {
     const width = document.documentElement.clientWidth;
     this.section.style.setProperty("--experience-width", `${width}px`);
     this.section.style.setProperty("--experience-half-width", `${width / 2}px`);
+    this.headerHeight = this.body.querySelector(".topbar")?.getBoundingClientRect().height
+      || (window.innerWidth <= 760 ? 62 : 72);
     this.updateControlsPosition(this.currentProgress);
   }
 
   updateControlsPosition(progress) {
     const scrollDistance = window.innerHeight * this.config.scrollDistanceVh / 100;
-    const headerHeight = this.body.querySelector(".topbar")?.getBoundingClientRect().height
-      || (window.innerWidth <= 760 ? 62 : 72);
-    const top = progress * scrollDistance > headerHeight - 8
+    const top = progress * scrollDistance > this.headerHeight - 8
       ? 16
-      : headerHeight + 12;
+      : this.headerHeight + 12;
     this.stage.style.setProperty("--intro-controls-top", `${top}px`);
   }
 
@@ -121,14 +126,28 @@ export class CinematicIntro {
   }
 
   async loadGlass() {
-    if (this.glassRequested) return;
+    if (this.glassRequested || this.reducedMotion) return this.glassLoadPromise;
     this.glassRequested = true;
+    this.glassLoadPromise = import("./glass-fracture.js?v=19").then(({ GlassFracture }) => {
+      this.glassClass = GlassFracture;
+      this.createGlass();
+    }).catch(error => {
+      this.glassFailed = true;
+      this.body.classList.add("three-unavailable");
+      console.warn("WebGL glass is unavailable; using the lightweight transition.", error);
+    });
+    return this.glassLoadPromise;
+  }
+
+  createGlass() {
+    if (this.disposed || this.glassFailed || this.glass || !this.glassClass ||
+        this.currentProgress < this.config.glassActivationProgress) return;
     try {
-      const { GlassFracture } = await import("./glass-fracture.js");
-      this.glass = new GlassFracture(this.canvas, this.video, this.config);
+      this.glass = new this.glassClass(this.canvas, this.video, this.config);
       this.glass.setProgress(this.currentProgress);
       if (this.currentProgress >= 1) this.glass.release();
     } catch (error) {
+      this.glassFailed = true;
       this.body.classList.add("three-unavailable");
       console.warn("WebGL glass is unavailable; using the lightweight transition.", error);
     }
@@ -136,6 +155,8 @@ export class CinematicIntro {
 
   applyProgress(progress) {
     this.currentProgress = progress;
+    if (!this.glassRequested && progress >= this.config.glassLoadProgress) this.loadGlass();
+    if (!this.glass && this.glassClass) this.createGlass();
     this.updateControlsPosition(progress);
     this.scrollVideo.setProgress(progress);
     this.audio.setProgress(progress);
@@ -230,21 +251,13 @@ export class CinematicIntro {
       this.title.style.setProperty("--brand-blur", "0px");
       this.skipButton.addEventListener("click", () => this.skipToDashboard("auto"));
     } else {
-      this.glassObserver = new IntersectionObserver(entries => {
-        if (entries.some(entry => entry.isIntersecting)) {
-          this.glassObserver.disconnect();
-          this.loadGlass();
-        }
-      }, { rootMargin: "200px 0px" });
-      this.glassObserver.observe(this.section);
-
       const timeline = gsap.timeline({
         scrollTrigger: {
           trigger: this.section,
           pin: this.section,
           start: "top top",
           end: () => `+=${window.innerHeight * this.config.scrollDistanceVh / 100}`,
-          scrub: true,
+          scrub: 0.2,
           anticipatePin: 1,
           invalidateOnRefresh: true,
           onEnter: () => this.body.classList.add("experience-active"),
@@ -281,6 +294,7 @@ export class CinematicIntro {
   }
 
   dispose() {
+    this.disposed = true;
     this.scrollVideo.dispose();
     this.audio.dispose();
     this.soundButton.removeEventListener("click", this.onSoundClick);
@@ -288,7 +302,6 @@ export class CinematicIntro {
     window.removeEventListener("pointerout", this.onPointerOut);
     this.resetTitleLetters();
     if (this.glass) this.glass.dispose();
-    if (this.glassObserver) this.glassObserver.disconnect();
     window.removeEventListener("resize", this.onResize);
     window.removeEventListener("pagehide", this.onPageHide);
   }

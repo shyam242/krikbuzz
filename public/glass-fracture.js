@@ -179,13 +179,14 @@ export class GlassShard {
 }
 
 export class CursorInteraction {
-  constructor(stage, camera, shards, config, pointerPlane) {
+  constructor(stage, camera, shards, config, pointerPlane, requestRender) {
     this.stage = stage;
     this.camera = camera;
     this.shards = shards;
     this.shardMeshes = shards.map(shard => shard.mesh);
     this.config = config;
     this.pointerPlane = pointerPlane;
+    this.requestRender = requestRender;
     this.raycaster = new THREE.Raycaster();
     this.pointer = new THREE.Vector2(2, 2);
     this.pointerWorld = new THREE.Vector3();
@@ -223,10 +224,12 @@ export class CursorInteraction {
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
     this.pointerActive = event.pointerType !== "touch" || event.buttons > 0;
+    this.requestRender();
   }
 
   onLeave() {
     this.pointerActive = false;
+    this.requestRender();
   }
 
   update(delta, progress, time) {
@@ -317,11 +320,13 @@ export class GlassFracture {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       alpha: true,
-      antialias: true,
+      antialias: window.innerWidth >= 760,
       powerPreference: "high-performance"
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping = window.innerWidth < 760
+      ? THREE.NoToneMapping
+      : THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1;
     this.width = 0;
     this.height = 0;
@@ -353,7 +358,14 @@ export class GlassFracture {
     this.render = this.render.bind(this);
     this.onVisibilityChange = this.onVisibilityChange.bind(this);
     this.resize();
-    this.interaction = new CursorInteraction(canvas.parentElement, this.camera, this.shards, config, this.pointerPlane);
+    this.interaction = new CursorInteraction(
+      canvas.parentElement,
+      this.camera,
+      this.shards,
+      config,
+      this.pointerPlane,
+      () => this.startRendering()
+    );
     this.observer = new IntersectionObserver(entries => {
       this.active = entries[0].isIntersecting;
       if (this.active) this.startRendering();
@@ -362,7 +374,6 @@ export class GlassFracture {
     this.observer.observe(canvas.parentElement);
     window.addEventListener("resize", this.resize, { passive: true });
     document.addEventListener("visibilitychange", this.onVisibilityChange);
-    this.rebuild();
     this.startRendering();
   }
 
@@ -411,6 +422,7 @@ export class GlassFracture {
     this.camera.bottom = -this.height / 2;
     this.camera.updateProjectionMatrix();
     const isMobile = width < 760;
+    this.isMobile = isMobile;
     const pixelRatio = Math.min(
       window.devicePixelRatio || 1,
       isMobile ? this.config.mobileMaxPixelRatio : this.config.maxPixelRatio
@@ -432,20 +444,28 @@ export class GlassFracture {
       this.canvas.clientHeight || canvasBounds.height
     );
     const seeds = makeSeeds(count, this.width, this.height, impact, this.random);
-    const faceBase = new THREE.MeshPhysicalMaterial({
-      color: 0xf6f5f0,
-      roughness: 0.16,
-      metalness: 0,
-      transmission: 0.92,
-      thickness: 0.16,
-      ior: 1.45,
-      clearcoat: 0.72,
-      clearcoatRoughness: 0.18,
-      transparent: true,
-      opacity: 0,
-      side: THREE.DoubleSide,
-      depthWrite: false
-    });
+    const faceBase = this.isMobile
+      ? new THREE.MeshLambertMaterial({
+        color: 0xf6f5f0,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      })
+      : new THREE.MeshPhysicalMaterial({
+        color: 0xf6f5f0,
+        roughness: 0.16,
+        metalness: 0,
+        transmission: 0.92,
+        thickness: 0.16,
+        ior: 1.45,
+        clearcoat: 0.72,
+        clearcoatRoughness: 0.18,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
     const edgeBase = new THREE.LineBasicMaterial({
       color: 0xf7f5ef,
       transparent: true,
@@ -590,11 +610,12 @@ export class GlassFracture {
       ? 0
       : 0.62 * impactProgress * (1 - crackFade);
     this.shards.forEach(shard => shard.setPose(progress, this.config, this.width, this.height));
-    if (this.active) this.startRendering();
+    if (this.active && this.progress >= this.config.glassActivationProgress) this.startRendering();
   }
 
   startRendering() {
-    if (this.frame || this.released || !this.active || document.hidden) return;
+    if (this.frame || this.released || !this.active || document.hidden ||
+        this.progress < this.config.glassActivationProgress) return;
     this.frame = requestAnimationFrame(this.render);
   }
 
