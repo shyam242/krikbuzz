@@ -547,7 +547,7 @@ function createApplication(options = {}) {
   }
 
   async function generateDeliveryCommentary(ball) {
-    if (!geminiApiKey || !ball.isLegal || ball.ball !== 1) return;
+    if (!geminiApiKey) return;
     const facts = {
       over: ball.over,
       ball: ball.ball,
@@ -560,7 +560,7 @@ function createApplication(options = {}) {
     };
     try {
       const generated = await gemini(
-        `Write one concise, natural cricket commentary sentence for this delivery using only the verified JSON facts. Mention the batter and bowler, and accurately describe the result. Do not invent shots, fielding actions, conditions, scores, or other details. Return only the sentence. Facts: ${JSON.stringify(facts)}`,
+        `Write one concise, natural cricket commentary sentence for this delivery using only the verified JSON facts. Mention the batter and bowler, accurately describe the result, and make a wide or no-ball clear when applicable. Do not invent shots, fielding actions, conditions, scores, or other details. Return only the sentence. Facts: ${JSON.stringify(facts)}`,
         8000,
         96
       );

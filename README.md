@@ -272,13 +272,13 @@ The application separates the authoritative match state from language generation
 
 | Task | Implementation |
 | --- | --- |
-| Ball commentary | Deterministic templates for five legal deliveries per over; when Gemini is configured, AI generates the first legal delivery's commentary. |
+| Ball commentary | Gemini generates commentary for every delivery when configured; deterministic templates remain the immediate fallback, including during Gemini cooldown. |
 | Match questions | Verified scorecards, lineups, player figures and delivery history are used as context. Numeric claims outside that context are rejected. Unsupported questions receive an unavailable-data response. |
 | Chat moderation | Local filtering, followed by Gemini when configured; unchecked messages are not broadcast if configured AI moderation fails. |
 | Innings and match summaries | Gemini produces three highlights; scorecard-derived summaries are used if the model is unavailable or returns invalid output. |
 | Landing page film | AI-assisted video creation, with scroll timing and Three.js effects integrated into the frontend. |
 
-Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. AI commentary uses only the verified delivery facts; the template is broadcast immediately and remains if Gemini is unavailable or produces invalid output.
+Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. AI commentary uses only the verified delivery facts; the template is broadcast immediately and remains if Gemini is unavailable, cooling down, or produces invalid output.
 
 ## Feature status
 
@@ -291,7 +291,7 @@ The status below reflects the documented implementation. It is not an independen
 | M3 — WebSocket fan-out and ordered reconnection replay | Implemented; 50-client benchmark reported below |
 | M4 — Prediction locking, scoring and leaderboard | Implemented |
 | M5 — Real-time chat, rate limit and AI moderation | Implemented; requires valid Gemini configuration for AI moderation |
-| M6 — AI match Q&A and ball commentary | Grounded AI Q&A implemented; AI commentary is generated for the first legal ball of each over when Gemini is configured |
+| M6 — AI match Q&A and ball commentary | Grounded AI Q&A implemented; AI commentary is generated for every delivery when Gemini is configured, with template fallback during cooldown |
 | M7 — Responsive UI and product quality | Responsive UI and reduced-motion support; verify loading, error and accessibility states before submission |
 | G1 — Redis pub/sub across two WebSocket instances | Not implemented; proposed scale-out path |
 | G2 — AI innings summary | Implemented with grounded fallback |

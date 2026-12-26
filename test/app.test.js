@@ -1115,7 +1115,7 @@ test("Ask the match answers open-ended questions from the full innings context",
   }
 });
 
-test("Gemini replaces only the first legal ball's commentary in each over", async () => {
+test("Gemini replaces commentary for every delivery, including wides", async () => {
   let calls = 0;
   const prompts = [];
   const geminiApplication = createApplication({
@@ -1126,7 +1126,7 @@ test("Gemini replaces only the first legal ball's commentary in each over", asyn
       calls++;
       prompts.push(JSON.parse(options.body).contents[0].parts[0].text);
       return new Response(JSON.stringify({
-        candidates: [{ content: { parts: [{ text: `AI delivery ${calls}.` }] } }]
+        candidates: [{ content: { parts: [{ text: "AI generated delivery commentary." }] } }]
       }), { status: 200, headers: { "Content-Type": "application/json" } });
     },
     random: () => 0
@@ -1134,32 +1134,59 @@ test("Gemini replaces only the first legal ball's commentary in each over", asyn
   try {
     const wide = geminiApplication.deliverBall("demo");
     assert.equal(wide.isLegal, false);
-    assert.equal(calls, 0);
-    const firstBall = geminiApplication.deliverBall("demo", 6);
-    assert.match(firstBall.commentary, /Rohit Sharma/);
+    assert.match(wide.commentary, /wide/i);
     assert.equal(calls, 1);
+    const legalBall = geminiApplication.deliverBall("demo", 6);
+    assert.match(legalBall.commentary, /Rohit Sharma/);
     for (let ball = 0; ball < 5; ball++) geminiApplication.deliverBall("demo", 0);
-    assert.equal(calls, 1);
-    const nextOver = geminiApplication.deliverBall("demo", 4);
-    assert.equal(calls, 2);
-    assert.match(prompts[0], /Rohit Sharma/);
+    assert.equal(calls, 7);
+    assert.match(prompts[0], /extraType.*wide/);
+    assert.match(prompts[1], /Rohit Sharma/);
     assert.match(prompts[0], /Mitchell Starc/);
-    assert.match(prompts[1], /Shubman Gill/);
 
     for (let attempt = 0; attempt < 20; attempt++) {
-      const firstStored = geminiApplication.db
-        .prepare("SELECT commentary FROM balls WHERE seq = ?").get(firstBall.seq).commentary;
-      const nextOverStored = geminiApplication.db
-        .prepare("SELECT commentary FROM balls WHERE seq = ?").get(nextOver.seq).commentary;
-      if (firstStored === "AI delivery 1." && nextOverStored === "AI delivery 2.") break;
+      const aiCommentaryCount = geminiApplication.db
+        .prepare("SELECT COUNT(*) AS count FROM balls WHERE commentary = ?")
+        .get("AI generated delivery commentary.").count;
+      if (aiCommentaryCount === 7) break;
       await new Promise(resolve => setImmediate(resolve));
     }
     const comments = geminiApplication.db
       .prepare("SELECT over, ball, commentary FROM balls ORDER BY seq").all();
-    assert.ok(!comments[0].commentary.startsWith("AI"));
-    assert.equal(comments[1].commentary, "AI delivery 1.");
-    assert.ok(comments.slice(2, 7).every(ball => !ball.commentary.startsWith("AI")));
-    assert.equal(comments[7].commentary, "AI delivery 2.");
+    assert.ok(comments.every(ball => ball.commentary === "AI generated delivery commentary."));
+  } finally {
+    geminiApplication.close();
+  }
+});
+
+test("Gemini cooldown keeps deterministic template commentary", async () => {
+  let calls = 0;
+  const geminiApplication = createApplication({
+    dbPath: ":memory:",
+    startSimulator: false,
+    geminiApiKey: "test-key",
+    now: () => 100000,
+    geminiFetch: async () => {
+      calls++;
+      return new Response(JSON.stringify({ error: { message: "Please retry in 45s" } }), {
+        status: 429,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+  });
+  try {
+    const firstBall = geminiApplication.deliverBall("demo", 4);
+    assert.match(firstBall.commentary, /Rohit Sharma/);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(calls, 1);
+
+    const duringCooldown = geminiApplication.deliverBall("demo", 2);
+    assert.match(duringCooldown.commentary, /Rohit Sharma/);
+    assert.equal(calls, 1);
+    const storedCommentary = geminiApplication.db.prepare(
+      "SELECT commentary FROM balls WHERE seq = ?"
+    ).get(firstBall.seq).commentary;
+    assert.match(storedCommentary, /Rohit Sharma/);
   } finally {
     geminiApplication.close();
   }
