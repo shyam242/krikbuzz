@@ -1,101 +1,379 @@
 # Krikbuzz Live
 
-A responsive, desktop-first cricket match centre built with a Next.js App Router frontend, Tailwind CSS utilities, and a Node.js/Express custom server. Express continues to host the REST API and WebSocket feed while forwarding page requests to Next.js. The experience includes a scroll-driven cricket film with an original vector batter illustration, a deterministic Three.js glass fracture, a premium glass scoreboard, a horizontal fixture rail and live score story. The supplied clip is scrubbed by scroll with seeks coalesced to the latest frame and capped at the source's 24 fps; its soundtrack and milestone effects are opt-in. The film resolves into the live dashboard, with a lightweight transition when WebGL is unavailable. The live match's full scorecard presents each innings' batting and bowling figures, extras, and fall of wickets, and refreshes as deliveries arrive. Mona Sans Variable is used throughout. Four demo T20 fixtures are simulated sequentially: the next stays upcoming until the live match is complete. Balls are sequenced, stored before being broadcast, and replayed over HTTP and WebSocket after a reconnect.
+Krikbuzz Live is a real-time cricket match centre built around an always-running T20 simulation. It brings live scores, ball-by-ball commentary, over predictions, a fan leaderboard, chat and match Q&A into a single match page. The focus is on delivering each ball quickly and recovering missed deliveries when a fan reconnects.
 
-## Run locally
+**Live demo:** [krikbuzz-i1ul.onrender.com](https://krikbuzz-i1ul.onrender.com/)
 
-Requires Node.js 20.9 or newer.
+**Health check:** [`/api/health`](https://krikbuzz-i1ul.onrender.com/api/health)
 
-```powershell
+The matches are simulated, not sourced from a commercial live cricket data provider.
+
+## Screenshots
+
+<!-- Before submission, capture the deployed UI and save the images at the following paths. Uncomment the matching image lines once the files exist. -->
+
+| View | Screenshot path |
+| --- | --- |
+| Cinematic landing page | `docs/screenshots/landing.webp` |
+| Live scoreboard and commentary | `docs/screenshots/live-match.webp` |
+| Full scorecard and match analytics | `docs/screenshots/analytics.webp` |
+| Predictions, leaderboard and fan chat | `docs/screenshots/fan-experience.webp` |
+| Ask the Match | `docs/screenshots/ask.webp` |
+| Admin simulation controls | `docs/screenshots/admin.webp` |
+| Mobile match centre | `docs/screenshots/mobile.webp` |
+
+<!--
+![Cinematic landing page](docs/screenshots/landing.webp)
+![Live scoreboard and commentary](docs/screenshots/live-match.webp)
+![Scorecard and analytics](docs/screenshots/analytics.webp)
+![Predictions, leaderboard and fan chat](docs/screenshots/fan-experience.webp)
+![Ask the Match](docs/screenshots/ask.webp)
+![Admin simulation controls](docs/screenshots/admin.webp)
+![Mobile match centre](docs/screenshots/mobile.webp)
+-->
+
+## Features
+
+### Match centre
+
+- Four T20 demo fixtures rotate through upcoming, live and completed states. The simulator produces a delivery every 2.5 seconds by default.
+- Live score, wickets, legal overs, current run rate, active batters and chase information update with each delivery.
+- Full batting and bowling scorecards for both innings, including extras and fall of wickets.
+- Ball-by-ball commentary, completed innings recaps and match summaries.
+- Match analytics: Manhattan chart, score progression (worm), run-rate progression, scoring distribution and partnership stands.
+
+### Real-time delivery
+
+- A WebSocket room for each match broadcasts deliveries to connected fans.
+- Each delivery has an increasing sequence number and is persisted before broadcast.
+- Reconnecting clients provide the last applied sequence number and replay missing deliveries in order before receiving the live stream.
+- HTTP replay is also available through the balls endpoint.
+
+### Fan experience
+
+- Fan and admin accounts with bearer-token authentication and server-side authorization.
+- Predictions for the next over in three run buckets: `0-5`, `6-10` and `11+`.
+- Predictions lock on the first delivery of an over, including an illegal delivery. Only one prediction per fan, match cycle, innings and over is accepted.
+- Scoring: 10 points for an exact bucket, 3 for an adjacent bucket and 0 otherwise. The leaderboard reflects settled predictions.
+- Match-specific live chat with a limit of five messages per user per ten seconds, local abuse filtering and Gemini moderation when configured.
+- Ask the Match answers questions using stored match statistics. Browser speech recognition is available on supported devices.
+
+### Admin controls
+
+Admins can start or pause the simulator, change its interval, generate a specific or random delivery, restart the active fixture and remove chat messages. Simulation and moderation permissions are checked on the server.
+
+### Interface and bonus features
+
+- Scroll-controlled cricket film and a Three.js glass fracture with pointer interaction, with a lighter fallback for unsupported WebGL devices.
+- Sticky live score, boundary and wicket animations, optional sound effects and reduced-motion support.
+- Installable PWA with cached app shell and last available scorecard for offline viewing.
+- Optional wicket push notifications with configured VAPID keys, browser permission and HTTPS.
+- Gemini-generated three-point innings and match summaries with a scorecard-based fallback.
+
+## Tech stack
+
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js App Router, React, Tailwind CSS |
+| Server | Node.js, Express custom server |
+| Real-time | WebSocket (`/ws`) |
+| Storage | SQLite |
+| Authentication | JWT bearer tokens |
+| AI | Google Gemini API, local commentary templates and grounded fallback answers |
+| Animation | Three.js, scroll-driven video |
+| Offline and notifications | Service worker, Web Push, VAPID |
+| Hosting | Render |
+
+## Local setup
+
+Requires Node.js 20.9 or later and npm.
+
+```bash
+git clone https://github.com/shyam242/krikbuzz.git
+cd krikbuzz
 npm install
-# Copy .env.example to .env, then set GEMINI_API_KEY and a strong JWT_SECRET.
+cp .env.example .env
+```
+
+On Windows PowerShell, use `Copy-Item .env.example .env` instead of `cp` if needed.
+
+Fill in the environment variables in `.env` and start the development server:
+
+```bash
 npm run dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000). For production, run `npm run build` and then `npm start`; both modes use the Express custom server to provide the Next.js frontend and existing API/WebSocket services. The active fixture produces a delivery every 2.5 seconds; use `SIMULATOR_INTERVAL_MS` to change the interval (maximum 3000 ms). A T20 match ends when its chase succeeds, the batting side is all out, or 20 overs are complete, then the next ordered fixture goes live. SQLite is stored in `data/krikbuzz.db`; set `DATABASE_PATH` to use another file. Environment variables are loaded from `.env` using dotenv and can also be supplied by the shell.
+Open [http://localhost:3000](http://localhost:3000). For a production build:
 
-## PWA, offline scores, and wicket alerts
+```bash
+npm run build
+npm start
+```
 
-Krikbuzz can be installed from a supported browser. After the site has loaded online and its service worker is active, it caches the app shell and the latest scorecard for each match; those saved scores remain available when the network is unavailable. Wicket alerts are optional: use **Wicket alerts** in the page to request browser permission and subscribe this device. Alerts are sent only for the match currently selected on that device. Notifications require browser support and permission, and remote push requires HTTPS (localhost is suitable for development).
+The Express custom server runs the Next.js frontend, REST API, simulator and WebSocket hub together. SQLite uses `data/krikbuzz.db` by default.
 
-To enable remote wicket push, generate a VAPID key pair:
+### Environment variables
 
-```powershell
+Use the checked-in `.env.example` as the source of truth. The values below describe the documented configuration; do not commit your populated `.env` file.
+
+| Variable | Purpose |
+| --- | --- |
+| `JWT_SECRET` | Strong signing secret for authentication tokens |
+| `ADMIN_EMAIL` | Configured admin login email |
+| `ADMIN_PASSWORD` | Configured admin password |
+| `GEMINI_API_KEY` | Enables Gemini-backed moderation, summaries and Q&A |
+| `GEMINI_MODEL` | Optional Gemini model override |
+| `DATABASE_PATH` | Optional SQLite database path |
+| `SIMULATOR_INTERVAL_MS` | Delivery interval (default 2500; maximum 3000 ms) |
+| `VAPID_PUBLIC_KEY` | Public key for Web Push |
+| `VAPID_PRIVATE_KEY` | Private key for Web Push; keep secret |
+| `VAPID_SUBJECT` | Web Push contact URI |
+
+To enable push notifications, generate a VAPID key pair locally:
+
+```bash
 npx web-push generate-vapid-keys
 ```
 
-Copy the generated public and private keys into `.env` as `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY`, and set `VAPID_SUBJECT` to a contact mailto or website URL. Keep the private key secret and out of source control. Without a configured key pair the app still runs, but remote push subscriptions are unavailable.
+Push requires HTTPS or localhost, a supported browser and notification permission. It is optional for local development.
 
-The scroll-driven intro uses responsive 1080p desktop and portrait mobile video encodes with frequent keyframes for seeking; its poster loads first, and the Three.js glass effect loads near the impact beat. The intro respects reduced-motion preferences.
+### Test logins
 
-## Advanced match analytics
+| Role | How to log in |
+| --- | --- |
+| Fan | Sign up from the website with a test email, name and password. |
+| Admin (local) | Use the `ADMIN_EMAIL` and `ADMIN_PASSWORD` configured in your local `.env`. |
+| Admin (deployed demo) | Add the dedicated reviewer account credentials before submission, using a restricted demo environment. Never publish personal or production credentials. |
 
-Open **Advanced analytics** to view the current fixture's Manhattan chart, cumulative-score worm, run-rate progression, a radial scoring chart with colored line markers and a legend, partnership stands, and an explicitly heuristic win-probability estimate (not official odds). Run outcomes use recorded batter runs and extras; the feed does not include shot direction. Stream diagnostics are in the sidebar and show connection state, approximate update age, and the replay cursor; the five-second disconnect test is only shown to admins. Charts update with deliveries and are calculated from the selected match cycle.
+The server determines the account role; signup does not accept a client-supplied role.
 
-## Live match experience
+## API reference
 
-The compact live scoreboard stays at the top after the full scorecard scrolls out of view. Use **Share** to copy the selected match's score and a match-specific link, or **Squads** to view both fixture lineups and available match details. Completed overs receive a summary card in commentary. The profile button shows points, exact calls, and rank for the selected match cycle. On desktop, the leaderboard and fan chat stay in a scrollable sticky sidebar. The prediction panel counts down deliveries until the next-over call locks, while incoming wickets and boundaries animate on the scoreboard and delivery feed; those effects respect the device's reduced-motion preference.
+Base URL (deployed): `https://krikbuzz-i1ul.onrender.com`
 
-## Cinematic intro tuning
+JSON requests use `Content-Type: application/json`. Protected routes require `Authorization: Bearer <token>`.
 
-The scroll and glass settings live in `public/cinematic-config.js`. `scrollDistanceVh` controls the pinned travel; `seekFrameRate` caps video seeks; `videoEndProgress`, `approachEndProgress`, `impactStartProgress`, `impactEndProgress`, and `explosionEndProgress` set the clip, approach, impact, and release points. After the glass impact, the text-only KRIKBUZZ wordmark grows toward the viewer and fades away; `storyBeats` and the logo progress values sequence the film's chapter cards and wordmark. `impactPoint` is normalized to the source video frame. `fragmentCount`, `explosionStrength`, `cursorStartProgress`, `cursorRepulsionRadius`, `springStiffness`, and `springDamping` tune the deterministic glass and pointer response. `soundCues` defines distinct synthesized accents at scroll milestones; the intro starts muted and the visitor can enable the supplied clip's soundtrack and sound effects with the Sound button. Cursor position steers cue panning and pitch. `mobileFragmentCount` and the pixel-ratio limits cap mobile rendering cost. The original 3840 × 2160 clip remains as a fallback; desktop and mobile use responsive encodes with a keyframe every 0.25 seconds. Scrubbing keeps at most one video seek in flight so rapid scrolling does not queue stale frames.
+### Required endpoints
 
-In a same-viewport Chrome comparison at 1365 × 768, the optimized desktop clip reduced transfer from 9.76 MB to 2.74 MB (72% smaller), p95 seek latency from 508 ms to 85 ms, and p95 animation-frame intervals from 33.3 ms to 16.9 ms. A 390 × 844 mobile run measured 16.9 ms p95 frame intervals and 38 ms p95 seek latency. These are device- and browser-specific profiling results, not guaranteed frame rates.
+| Method | Endpoint | Access | Request / purpose |
+| --- | --- | --- | --- |
+| GET | `/api/health` | Public | Service health |
+| POST | `/api/auth/signup` | Public | `{email, password, name}` |
+| POST | `/api/auth/login` | Public | `{email, password}` |
+| GET | `/api/matches` | Public | List current fixtures |
+| GET | `/api/matches/:id/balls?since=<seq>` | Public | All stored balls after `seq`, in order |
+| POST | `/api/matches/:id/predictions` | Authenticated | `{innings, over, bucket}` |
+| GET | `/api/matches/:id/leaderboard` | Public | Prediction leaderboard |
+| POST | `/api/matches/:id/chat` | Authenticated | `{text}` |
+| POST | `/api/matches/:id/ask` | Public | `{question}` |
+| POST | `/api/matches/:id/simulate` | Admin | Trigger a delivery; optional `{runs}` |
+| WS | `/ws?matchId=<id>&since=<seq>` | Public | Replay and live ball events |
 
-The KRIKBUZZ intro wordmark stays on one line. Only the letter under the cursor moves, tilts, and glows; it returns to its original position when the cursor leaves. Pointer updates are frame-limited, and the effect is disabled when reduced motion is requested.
+### Additional endpoints
 
-Sign-up creates a fan account unless the email and password exactly match `ADMIN_EMAIL` and `ADMIN_PASSWORD`; those credentials can also sign in directly and will create or promote the configured admin account. Set both values in `.env` and use a strong, unique admin password. Signup never accepts a role from the request. Admins see a Match Simulation control room on the match page; every control remains protected by server-side role checks. It can start/pause automatic deliveries, set the interval, manually generate a delivery (0, 1, 2, 3, 4, 6, or wicket), generate a random next ball, and restart the live match. Restart advances the match cycle so old balls remain in history without affecting the new score. The `demo` match ID stays live across completed innings and match cycles.
+| Method | Endpoint | Access | Purpose |
+| --- | --- | --- | --- |
+| GET | `/api/matches/:id/scorecard` | Public | Current scorecard snapshot |
+| GET | `/api/matches/:id/chat` | Public | Current match-cycle chat history |
+| DELETE | `/api/matches/:id/chat/:messageId` | Admin | Remove a chat message and broadcast deletion |
+| GET | `/api/matches/:id/summary?cycle=1&type=innings&innings=1` | Public | Three-point innings recap (`type=match` for match recap) |
+| GET | `/api/matches/:id/simulation` | Admin | Simulator status |
+| POST | `/api/matches/:id/simulation` | Admin | Start, pause or change delivery interval |
+| POST | `/api/matches/:id/restart` | Admin | Restart the active match |
+| GET | `/api/push/vapid-public-key` | Public | Read configured public push key |
+| POST | `/api/push/subscribe` | Public | Register `{subscription}` |
+| DELETE | `/api/push/subscribe` | Public | Remove `{endpoint}` subscription |
 
-## Gemini
+### Request and response examples
 
-Set a valid `GEMINI_API_KEY` in `.env` to enable Gemini chat moderation, three-point innings and match summaries, and optional “Ask the match” rephrasing. Optionally set `GEMINI_MODEL` (defaults to `gemini-3.1-flash-lite`). Shell environment variables take precedence over `.env`; remove a conflicting shell key before starting the app to use the file value.
+Health check:
 
-Ball-by-ball commentary always uses the deterministic templates in `commentary-templates.js`; Gemini is not called for individual deliveries. Chat messages pass the local blocklist and, when configured, Gemini moderation before they can be broadcast. Chat is rejected with HTTP 503 if configured AI moderation is unavailable; it is never broadcast unchecked. At the end of each innings and match, the app requests exactly three grounded, expanded summary points from Gemini. If Gemini is not configured, cooling down, or returns an invalid summary, three detailed scorecard-based points are shown instead. The match page keeps the first-batting team's innings recap and that match's overall wrap for the selected fixture.
+```http
+GET /api/health
+```
 
-“Ask the match” sends Gemini the verified match state, both innings' scorecards, player batting and bowling figures, lineups, and ball-by-ball events, so it can answer natural-language questions about the match. Numeric claims not present in the scorecard context are rejected. Without an API key or while Gemini is cooling down, common scorecard questions are answered locally; details not in the stored match data are identified as unavailable rather than guessed.
+```json
+{"status":"ok"}
+```
 
-## API
+Signup:
 
-| Method | Path | Access |
-| --- | --- | --- |
-| `GET` | `/api/health` | Public |
-| `POST` | `/api/auth/signup` | Public; `{ "email", "password", "name" }` |
-| `POST` | `/api/auth/login` | Public; `{ "email", "password" }` |
-| `GET` | `/api/matches` | Public |
-| `GET` | `/api/matches/:id/balls?since=0` | Public; ordered balls after the sequence |
-| `GET` | `/api/matches/:id/scorecard` | Public; latest scorecard snapshot for offline caching |
-| `GET` | `/api/push/vapid-public-key` | Public; returns the configured public key or indicates push is unavailable |
-| `POST` | `/api/push/subscribe` | Public; `{ "subscription", "matchId" }` from the browser Push API and selected match |
-| `DELETE` | `/api/push/subscribe` | Public; `{ "endpoint" }` to remove this browser subscription |
-| `GET` | `/api/matches/:id/summary?cycle=1&type=innings&innings=1` | Public; three-point completed-innings summary (`type=match` for the match recap) |
-| `WS` | `/ws?matchId=demo&since=0` | Public; replay followed by live `ball` messages |
-| `POST` | `/api/matches/:id/predictions` | Bearer token; `{ "innings", "over", "bucket" }` |
-| `GET` | `/api/matches/:id/leaderboard` | Public |
-| `GET` | `/api/matches/:id/chat` | Public |
-| `POST` | `/api/matches/:id/chat` | Bearer token; `{ "text" }` |
-| `DELETE` | `/api/matches/:id/chat/:messageId` | Admin bearer token; removes a comment from the active fixture cycle and broadcasts the deletion |
-| `POST` | `/api/matches/:id/ask` | Public; `{ "question" }` |
-| `GET` | `/api/matches/:id/simulation` | Admin bearer token; simulator status |
-| `POST` | `/api/matches/:id/simulation` | Admin bearer token; `{ "action": "start" \| "pause" }` or `{ "action": "interval", "intervalMs": 1000 \| 1500 \| 2000 \| 2500 \| 3000 }` |
-| `POST` | `/api/matches/:id/simulate` | Admin bearer token; optional `{ "runs": 0 \| 1 \| 2 \| 3 \| 4 \| 6 \| "W" }` |
-| `POST` | `/api/matches/:id/restart` | Admin bearer token; restarts the live match |
+```http
+POST /api/auth/signup
+Content-Type: application/json
+```
 
-Every WebSocket ball has `type: "ball"` and an increasing `seq`. A socket joins its match room before synchronous replay; persisted rows after `since` are sent in sequence order before the event loop can dispatch another simulator tick. Subsequent balls are broadcast to the room. Clients deduplicate by `seq` and reconnect with the last sequence they applied; for example, reconnecting after sequence 105 replays the match's later stored balls before live delivery resumes. Slow consumers with more than 1 MiB buffered are skipped so a broken connection cannot stall fan-out.
+```json
+{"email":"fan@example.com","password":"your-test-password","name":"Test Fan"}
+```
 
-Admin control changes broadcast `type: "simulation-status"` to connected match rooms; a restart broadcasts `type: "match-reset"` to the restarted match room. The simulator tracks the two active batters, rotates strike after odd credited runs and at the end of each over, and sends the next randomized delivery to the striker. The crease panel shows only those active batters, with their current individual figures.
+Login accepts `email` and `password`. Both authentication endpoints return a token and user object (illustrative):
 
-Predictions are unique per user, match, cycle, innings and over. Chat and leaderboard reads are scoped to the current fixture cycle, so they start fresh when that fixture returns in a later round. The first delivery of an over (including an extra) locks predictions; completed overs score 10 for the exact bucket, 3 for an adjacent bucket, otherwise 0. Chat limits are five messages per user in a ten-second window and abuse is rejected before persistence or fan-out. A small local blocklist remains active when Gemini moderation is not configured.
+```json
+{"token":"<jwt>","user":{"name":"Test Fan","email":"fan@example.com","role":"fan"}}
+```
 
-## Data and scale notes
+Prediction:
 
-SQLite is used to keep the project easy to run and persistent without external services. It is suitable for the single-process demo; high fan counts should move ball/chat/prediction data to PostgreSQL, use a Redis pub/sub channel to fan out across WebSocket instances, and shard connections behind a load balancer. Add bounded per-client queues, backpressure metrics, reconnect jitter, and a single simulator lease. Redis pub/sub is not the replay source: durable sequence rows remain authoritative.
+```http
+POST /api/matches/demo/predictions
+Authorization: Bearer <token>
+Content-Type: application/json
+```
 
-At 100,000 fans, persistent connection memory, network egress per event, event-loop fan-out and reconnect storms are likely to become bottlenecks before the small simulator. Gemini is not called per delivery; AI requests are limited to chat moderation, completed-innings and match summaries, and optional “Ask the match” answer formatting. For production, move AI requests to a worker queue and instrument delivery-to-client latency, queue depth, socket buffer size, and dropped/slow consumers.
+```json
+{"innings":1,"over":2,"bucket":"6-10"}
+```
 
-The client also registers a service worker to cache its app shell and last match/ball API responses, and offers browser speech recognition where supported.
+Use an open over in the active innings. The example over may already be locked by the live simulator.
 
-## Tests
+Chat request:
 
-```powershell
+```json
+{"text":"That was a great boundary!"}
+```
+
+Abusive messages are rejected before persistence or broadcast (HTTP 422); configured AI moderation that is unavailable fails closed with HTTP 503. The message rate limit is five per ten seconds.
+
+Ask the Match:
+
+```http
+POST /api/matches/demo/ask
+Content-Type: application/json
+```
+
+```json
+{"question":"Who is the top scorer?"}
+```
+
+Response contract:
+
+```json
+{"answer":"<answer based on the current stored match data>"}
+```
+
+Admin simulation accepts an optional `runs` value of `0`, `1`, `2`, `3`, `4`, `6` or `"W"`. Simulator settings accept `{"action":"start"}`, `{"action":"pause"}` or `{"action":"interval","intervalMs":2500}`.
+
+## WebSocket and missed-ball replay
+
+Connect to the demo match:
+
+```js
+const socket = new WebSocket(
+  'wss://krikbuzz-i1ul.onrender.com/ws?matchId=demo&since=0'
+);
+socket.onmessage = ({ data }) => {
+  const event = JSON.parse(data);
+  if (event.type === 'ball') {
+    console.log(event.seq, event);
+  }
+};
+```
+
+1. The simulator assigns the next sequence number and stores the ball in SQLite.
+2. The WebSocket hub broadcasts the persisted ball to the match room.
+3. The client tracks the last sequence number it applied and ignores duplicate deliveries.
+4. After reconnecting, the client sends that sequence number in the `since` query parameter.
+5. The server registers the socket in the room and synchronously replays persisted rows in sequence order before the next simulator tick can be dispatched.
+
+HTTP replay uses `GET /api/matches/demo/balls?since=105` and returns `{"balls":[...]}` for deliveries after sequence 105. Ball WebSocket messages carry `type: "ball"` and an increasing integer `seq`. Simulator changes and match restarts also broadcast `simulation-status` and `match-reset` events.
+
+## AI usage and grounding
+
+The application separates the authoritative match state from language generation. The scoreboard, individual statistics, over outcomes and prediction points come from the stored deliveries, not from an LLM.
+
+| Task | Implementation |
+| --- | --- |
+| Ball commentary | Deterministic, ball-data-driven templates in `commentary-templates.js`; no per-ball LLM call in the current version. |
+| Match questions | Verified scorecards, lineups, player figures and delivery history are used as context. Numeric claims outside that context are rejected. Unsupported questions receive an unavailable-data response. |
+| Chat moderation | Local filtering, followed by Gemini when configured; unchecked messages are not broadcast if configured AI moderation fails. |
+| Innings and match summaries | Gemini produces three highlights; scorecard-derived summaries are used if the model is unavailable or returns invalid output. |
+| Landing page film | AI-assisted video creation, with scroll timing and Three.js effects integrated into the frontend. |
+
+Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. See the feature status below for the remaining per-ball AI commentary requirement.
+
+<!-- Add an honest development-AI usage log before submission: tool/model, development task, and how the result was reviewed/tested. Do not list tools that were not used. -->
+
+## Feature status
+
+The status below reflects the documented implementation. It is not an independent end-to-end test certification.
+
+| Requirement | Status |
+| --- | --- |
+| M1 — Authentication and server-enforced fan/admin roles | Implemented |
+| M2 — Persistent sequenced deliveries and live scorecard | Implemented |
+| M3 — WebSocket fan-out and ordered reconnection replay | Implemented; 50-client benchmark reported below |
+| M4 — Prediction locking, scoring and leaderboard | Implemented |
+| M5 — Real-time chat, rate limit and AI moderation | Implemented; requires valid Gemini configuration for AI moderation |
+| M6 — AI match Q&A and ball commentary | Partial: grounded AI Q&A implemented; commentary currently uses deterministic templates rather than an LLM per ball |
+| M7 — Responsive UI and product quality | Responsive UI and reduced-motion support; verify loading, error and accessibility states before submission |
+| G1 — Redis pub/sub across two WebSocket instances | Not implemented; proposed scale-out path |
+| G2 — AI innings summary | Implemented with grounded fallback |
+| Bonus — Offline PWA scorecard | Implemented; requires initial online visit |
+| Bonus — Wicket push notifications | Implemented; requires VAPID configuration and permission |
+| Bonus — Voice Ask the Match | Implemented on browsers with speech recognition support |
+
+## Tests and performance
+
+Run the repository's test suite:
+
+```bash
 npm test
 ```
+
+A 50-client WebSocket test reported the following result:
+
+| Metric | Result |
+| --- | ---: |
+| Connected test clients | 50 |
+| Clients receiving the simulated ball | 50 / 50 |
+| Reported delivery time | ~152 ms |
+| Required delivery time | Under 1,000 ms |
+
+The WebSocket test currently relies on the preceding authentication/setup test; running it alone without that setup returned HTTP 401. Run the full suite until authentication setup is made independent.
+
+<!-- Before submission, add the test date, environment (local or deployed), exact command, and output or log for the benchmark. -->
+
+## Architecture and scaling
+
+```mermaid
+flowchart LR
+    Client[Next.js client] <-->|REST API| Server[Express server]
+    Client <-->|WebSocket| Hub[Match rooms]
+    Simulator[Ball simulator] --> Server
+    Server <-->|Persist and query| DB[(SQLite)]
+    Server --> Hub
+    Server <-->|Grounded requests| Gemini[Gemini API]
+    Client <-->|App shell and scorecard| SW[Service worker]
+```
+
+SQLite keeps the demo simple to run without a separate database service. Match cycles preserve historical deliveries while keeping the active scorecard, chat and predictions scoped to the current round.
+
+This is a single-process design. At 100,000 concurrent fans, connection memory, outgoing bandwidth, broadcast work and reconnect spikes become the main concerns. A production deployment would use PostgreSQL for durable events, Redis pub/sub for broadcasting across WebSocket instances, a single elected simulator, a load balancer and bounded per-client queues. Redis would distribute live events, not replace durable database replay. AI work should be isolated from the delivery path with worker queues and monitored timeouts.
+
+Slow WebSocket consumers with more than 1 MiB buffered are skipped; a production implementation should explicitly recover or disconnect those consumers so they can resume from their last applied sequence.
+
+For the submission, maintain a separate `ARCHITECTURE.md` with the detailed data model, sequence flow and design trade-offs.
+
+## Repository structure
+
+```text
+krikbuzz/
+├── app/                     # Next.js frontend
+├── public/                  # Static assets and client configuration
+├── test/                    # Test suite
+├── commentary-templates.js  # Ball commentary templates
+├── server.js               # Express, API, simulation and WebSocket server
+├── next.config.js
+├── package.json
+├── .env.example
+└── README.md
+```
+
+## Deployment notes
+
+The live demo runs on Render. Free hosting may introduce cold starts; allow the service time to wake up. SQLite requires a persistent disk or external database if data must survive service redeploys. Do not assume a free instance's local filesystem provides long-term persistence.
+
+## Author
+
+Shyam Kumar — [GitHub](https://github.com/shyam242)
