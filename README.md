@@ -10,15 +10,31 @@ The matches are simulated, not sourced from a commercial live cricket data provi
 
 ## Screenshots
 
-| View | Screenshot path |
-| --- | --- |
-| Cinematic landing page | `docs/screenshots/landing.webp` |
-| Live scoreboard and commentary | `docs/screenshots/live-match.webp` |
-| Full scorecard and match analytics | `docs/screenshots/analytics.webp` |
-| Predictions, leaderboard and fan chat | `docs/screenshots/fan-experience.webp` |
-| Ask the Match | `docs/screenshots/ask.webp` |
-| Admin simulation controls | `docs/screenshots/admin.webp` |
-| Mobile match centre | `docs/screenshots/mobile.webp` |
+### Landing page
+
+![Krikbuzz desktop landing page with interactive wordmark](docs/screenshots/landing.webp)
+
+### Cinematic introduction
+
+![Scroll-driven cricket film at the moment of bat and ball contact](docs/screenshots/cinematic-intro.webp)
+
+### Live match centre
+
+![Live scoreboard with match fixtures, recent deliveries and active batters](docs/screenshots/live-match.webp)
+
+### Advanced analytics
+
+![Match analytics showing the Manhattan chart and scoring distribution](docs/screenshots/analytics.webp)
+
+### Ball-by-ball commentary
+
+![Delivery commentary and end-of-over summary cards](docs/screenshots/ball-by-ball.webp)
+
+### Mobile experience and wicket alerts
+
+| Mobile landing page | Wicket push notifications |
+| :---: | :---: |
+| <img src="docs/screenshots/mobile.webp" alt="Krikbuzz mobile landing page" height="440" /> | <img src="docs/screenshots/wicket-alerts.webp" alt="Android notifications for wickets in the simulated India versus Australia match" height="440" /> |
 
 ## Features
 
