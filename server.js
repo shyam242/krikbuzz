@@ -546,6 +546,42 @@ function createApplication(options = {}) {
     return result.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("").trim() || null;
   }
 
+  async function generateDeliveryCommentary(ball) {
+    if (!geminiApiKey || !ball.isLegal || ball.ball !== 1) return;
+    const facts = {
+      over: ball.over,
+      ball: ball.ball,
+      batter: ball.batter,
+      bowler: ball.bowler,
+      runs: ball.runs,
+      extras: ball.extras,
+      extraType: ball.extraType,
+      isWicket: ball.isWicket
+    };
+    try {
+      const generated = await gemini(
+        `Write one concise, natural cricket commentary sentence for this delivery using only the verified JSON facts. Mention the batter and bowler, and accurately describe the result. Do not invent shots, fielding actions, conditions, scores, or other details. Return only the sentence. Facts: ${JSON.stringify(facts)}`,
+        8000,
+        96
+      );
+      if (!generated) return;
+      const commentary = generated.replace(/^["']|["']$/g, "").trim();
+      const allowedNumbers = new Set([
+        facts.over, facts.ball, facts.runs, facts.extras, facts.runs + facts.extras
+      ].map(String));
+      const numbersAreGrounded = [...commentary.matchAll(/\d+(?:\.\d+)?/g)]
+        .every(match => allowedNumbers.has(match[0]));
+      if (!commentary || commentary.length > 240 || /[\r\n]/.test(commentary) || !numbersAreGrounded) {
+        console.warn("Gemini ball commentary was invalid; keeping template commentary.");
+        return;
+      }
+      db.prepare("UPDATE balls SET commentary = ? WHERE seq = ?").run(commentary, ball.seq);
+      sendToMatch(ball.matchId, { type: "commentary", seq: ball.seq, text: commentary });
+    } catch (error) {
+      console.error("Gemini ball commentary failed:", error.message);
+    }
+  }
+
   function inningsSummaryFacts(matchId, cycle, innings) {
     const match = statements.match.get(matchId);
     const details = fixtureDetails(match);
@@ -788,6 +824,7 @@ function createApplication(options = {}) {
     ball.striker = score.striker;
     ball.nonStriker = score.nonStriker;
     sendToMatch(matchId, ball);
+    void generateDeliveryCommentary(ball);
     if (ball.isWicket) sendWicketPush(ball, score, fixtureDetails(match));
 
     const newLegalBalls = legalBalls + Number(isLegal);

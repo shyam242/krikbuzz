@@ -732,7 +732,6 @@ body.experience-active #notice { visibility: hidden; }
   .ask-answer.loading::after { animation: none; }
 }
 
-/* Light editorial theme */
 html { scroll-behavior: smooth; }
 body {
   background: #f5f7f4;

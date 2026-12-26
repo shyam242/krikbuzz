@@ -516,7 +516,7 @@
     if ($("#scorecard-dialog").open) renderScorecard();
     try {
       localStorage.setItem("krikbuzz-score", JSON.stringify(state.score));
-    } catch { /* Storage may be disabled or full. */ }
+    } catch {}
   }
 
   function renderBatters() {
@@ -2536,7 +2536,7 @@
         try {
           state.score = JSON.parse(cachedScore);
           updateScore();
-        } catch { /* Ignore an invalid offline cache. */ }
+        } catch {}
       }
       setConnection("disconnected", "Offline");
       showNotice(`Couldn't load live data: ${error.message}`);

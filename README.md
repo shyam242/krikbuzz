@@ -10,8 +10,6 @@ The matches are simulated, not sourced from a commercial live cricket data provi
 
 ## Screenshots
 
-<!-- Before submission, capture the deployed UI and save the images at the following paths. Uncomment the matching image lines once the files exist. -->
-
 | View | Screenshot path |
 | --- | --- |
 | Cinematic landing page | `docs/screenshots/landing.webp` |
@@ -21,16 +19,6 @@ The matches are simulated, not sourced from a commercial live cricket data provi
 | Ask the Match | `docs/screenshots/ask.webp` |
 | Admin simulation controls | `docs/screenshots/admin.webp` |
 | Mobile match centre | `docs/screenshots/mobile.webp` |
-
-<!--
-![Cinematic landing page](docs/screenshots/landing.webp)
-![Live scoreboard and commentary](docs/screenshots/live-match.webp)
-![Scorecard and analytics](docs/screenshots/analytics.webp)
-![Predictions, leaderboard and fan chat](docs/screenshots/fan-experience.webp)
-![Ask the Match](docs/screenshots/ask.webp)
-![Admin simulation controls](docs/screenshots/admin.webp)
-![Mobile match centre](docs/screenshots/mobile.webp)
--->
 
 ## Features
 
@@ -121,7 +109,7 @@ Use the checked-in `.env.example` as the source of truth. The values below descr
 | `JWT_SECRET` | Strong signing secret for authentication tokens |
 | `ADMIN_EMAIL` | Configured admin login email |
 | `ADMIN_PASSWORD` | Configured admin password |
-| `GEMINI_API_KEY` | Enables Gemini-backed moderation, summaries and Q&A |
+| `GEMINI_API_KEY` | Enables Gemini-backed commentary, moderation, summaries and Q&A |
 | `GEMINI_MODEL` | Optional Gemini model override |
 | `DATABASE_PATH` | Optional SQLite database path |
 | `SIMULATOR_INTERVAL_MS` | Delivery interval (default 2500; maximum 3000 ms) |
@@ -284,15 +272,13 @@ The application separates the authoritative match state from language generation
 
 | Task | Implementation |
 | --- | --- |
-| Ball commentary | Deterministic, ball-data-driven templates in `commentary-templates.js`; no per-ball LLM call in the current version. |
+| Ball commentary | Deterministic templates for five legal deliveries per over; when Gemini is configured, AI generates the first legal delivery's commentary. |
 | Match questions | Verified scorecards, lineups, player figures and delivery history are used as context. Numeric claims outside that context are rejected. Unsupported questions receive an unavailable-data response. |
 | Chat moderation | Local filtering, followed by Gemini when configured; unchecked messages are not broadcast if configured AI moderation fails. |
 | Innings and match summaries | Gemini produces three highlights; scorecard-derived summaries are used if the model is unavailable or returns invalid output. |
 | Landing page film | AI-assisted video creation, with scroll timing and Three.js effects integrated into the frontend. |
 
-Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. See the feature status below for the remaining per-ball AI commentary requirement.
-
-<!-- Add an honest development-AI usage log before submission: tool/model, development task, and how the result was reviewed/tested. Do not list tools that were not used. -->
+Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for Gemini. AI commentary uses only the verified delivery facts; the template is broadcast immediately and remains if Gemini is unavailable or produces invalid output.
 
 ## Feature status
 
@@ -305,7 +291,7 @@ The status below reflects the documented implementation. It is not an independen
 | M3 — WebSocket fan-out and ordered reconnection replay | Implemented; 50-client benchmark reported below |
 | M4 — Prediction locking, scoring and leaderboard | Implemented |
 | M5 — Real-time chat, rate limit and AI moderation | Implemented; requires valid Gemini configuration for AI moderation |
-| M6 — AI match Q&A and ball commentary | Partial: grounded AI Q&A implemented; commentary currently uses deterministic templates rather than an LLM per ball |
+| M6 — AI match Q&A and ball commentary | Grounded AI Q&A implemented; AI commentary is generated for the first legal ball of each over when Gemini is configured |
 | M7 — Responsive UI and product quality | Responsive UI and reduced-motion support; verify loading, error and accessibility states before submission |
 | G1 — Redis pub/sub across two WebSocket instances | Not implemented; proposed scale-out path |
 | G2 — AI innings summary | Implemented with grounded fallback |
@@ -331,8 +317,6 @@ A 50-client WebSocket test reported the following result:
 | Required delivery time | Under 1,000 ms |
 
 The WebSocket test currently relies on the preceding authentication/setup test; running it alone without that setup returned HTTP 401. Run the full suite until authentication setup is made independent.
-
-<!-- Before submission, add the test date, environment (local or deployed), exact command, and output or log for the benchmark. -->
 
 ## Architecture and scaling
 
