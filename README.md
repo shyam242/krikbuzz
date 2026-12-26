@@ -298,6 +298,13 @@ The application separates the authoritative match state from language generation
 
 Local responses cover common scorecard questions when Gemini is unavailable. The simulator and live ball streaming do not wait for AI. Groq commentary uses only verified delivery facts; the template is broadcast immediately and remains if Groq is unavailable, cooling down, or produces invalid output. Gemini continues to handle chat moderation, summaries and Q&A.
 
+### Development AI usage log
+
+- **GitHub Copilot:** Used during development to assist with repetitive coding tasks, generate boilerplate and reduce manual effort, improving development efficiency.
+- **ChatGPT:** Used for project research, competitor analysis, exploring feature and architecture ideas, and preparing technical documentation.
+
+These development tools are separate from Groq and Gemini, which power the application's AI features at runtime.
+
 ## Feature status
 
 The status below reflects the documented implementation. It is not an independent end-to-end test certification.
