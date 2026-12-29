@@ -1300,7 +1300,7 @@ function createApplication(options = {}) {
         try {
           const moderation = await gemini(
             `Classify this fan chat text for targeted harassment, hate, threats, explicit abuse, or unsolicited spam and advertising. Return only ALLOW or BLOCK. If ambiguous, return BLOCK. Text: ${JSON.stringify(text)}`,
-            4500
+            15000
           );
           if (!moderation || !/^(ALLOW|BLOCK)$/i.test(moderation)) {
             return res.status(503).json({ error: "Chat moderation is temporarily unavailable" });
